@@ -4,6 +4,8 @@
 
 # Embodied Terminal
 
+**English** · [简体中文](README.zh-CN.md)
+
 **See what your robot did without leaving the terminal.**
 
 A native macOS terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
@@ -57,7 +59,7 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 
 ## Get started
 
-This first public version is a source preview, so you build the app yourself. The build has been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.
+Get the Apple Silicon installer from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases). Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.
 
 1. Build and open the app from the repository root:
 
@@ -79,30 +81,30 @@ Themes, fonts and key bindings use Ghostty's configuration options, which are co
 
 Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the app cannot confirm the final host, it stops and tells you.
 
-| How you connect | What you need to do |
-| --- | --- |
-| Directly, or through `ProxyJump` | Nothing. File transfers work with your existing alias. |
-| Through a gateway that holds the credentials | Add one `RemoteCommand` to the alias, as shown below. |
-| By typing `ssh` inside a remote shell | Open a new pane to the final host before you transfer files. |
+| Connection | Server key on your Mac | Jump host | What to do |
+| --- | --- | --- | --- |
+| Direct | Yes | No | Nothing |
+| `ProxyJump` | Yes | Yes | Nothing |
+| Gateway login | No | Yes | Add the config below |
 
-For a gateway, describe the second login with standard OpenSSH syntax:
+Only a gateway login needs this entry in `~/.ssh/config`:
 
 ```sshconfig
-Host lab-via-gateway
-    HostName gateway.example.org
-    RequestTTY force
-    RemoteCommand exec ssh -t -o BatchMode=yes compute-node
+Host <shortcut-name>
+  HostName <gateway-address>
+  RequestTTY force
+  RemoteCommand exec ssh -t -o BatchMode=yes <target-server>
 ```
 
-Here `compute-node` is the SSH alias on the gateway. Connect with `ssh lab-via-gateway`, and file transfers go to the same final host as the pane.
+Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
 
-The final host must offer SFTP. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
+The final host must offer SFTP. If you type `ssh` inside a remote shell, open a new pane to that host before you transfer files. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
 
 Run the macOS unit tests with `macos/build.nu --action test`.
 
-To install a local build, run `python3 macos/install.py`. The installer needs an Apple Development signing identity and places the app at `/Applications/Embodied Terminal.app`, so Dock shortcuts keep working. If you have an installation from before the rename, it updates that copy in place. Automatic updates are disabled in this source preview.
+To install a local build, run `python3 macos/install.py`. The installer needs an Apple Development signing identity and places the app at `/Applications/Embodied Terminal.app`, so Dock shortcuts keep working. If you have an installation from before the rename, it updates that copy in place. Updates are available from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases).
 
 The [contributing guide](CONTRIBUTING.md) explains how the project stays close to upstream Ghostty.
 

@@ -7,8 +7,7 @@
 <meta name="description" content="A native macOS terminal for robotics research. Copy a path on an SSH machine and the rollout, image or note opens next to your cursor.">
 <meta property="og:title" content="Embodied Terminal">
 <meta property="og:description" content="See what your robot did without leaving the terminal.">
-<!-- Change this to the full public URL of the image when the site is live. -->
-<meta property="og:image" content="media/social-card.png">
+<meta property="og:image" content="https://raw.githubusercontent.com/ctbfl/embodied-terminal/main/docs/media/social-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="media/favicon.png">
 <style>
@@ -43,11 +42,11 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 </style>
 <header class="top">
 <div class="in">
-<nav aria-label="Main"><b><img src="media/icon.png" alt="">Embodied Terminal</b><a href="#features">Features</a><a href="#ssh">SSH setup</a><a href="#build">Build</a><a data-repo hidden>GitHub</a></nav>
+<nav aria-label="Main"><b><img src="media/icon.png" alt="">Embodied Terminal</b><a href="#features">Features</a><a href="#ssh">SSH setup</a><a href="#build">Build</a><a href="https://github.com/ctbfl/embodied-terminal">GitHub</a></nav>
 <div class="lead">
 <h1>See what your robot did without leaving the terminal.</h1>
 <div><p>Embodied Terminal is a native macOS terminal for robotics research. Copy a file path on any machine you reach over SSH, and the rollout, image or note opens next to your cursor.</p>
-<div class="acts"><a class="cta" href="#build">Build from source</a><a class="cta alt" href="#film">Watch the demo</a></div></div>
+<div class="acts"><a class="cta" href="https://github.com/ctbfl/embodied-terminal">View on GitHub</a><a class="cta alt" href="#film">Watch the demo</a></div></div>
 </div>
 
 <style>
@@ -135,7 +134,7 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 
 <style>
 #film{background:var(--ink);color:#fff;padding:clamp(56px,7vw,96px) 0}#film h2{margin-bottom:28px}#film video{width:100%;display:block;border-radius:14px;aspect-ratio:16/9;background:#cfe7ff}
-#ssh{background:var(--ice);padding:clamp(64px,8vw,104px) 0}.sg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px 64px;margin-top:36px}.route{padding:16px 0;border-top:1px solid #8fbde6}.route:last-child{border-bottom:1px solid #8fbde6}.sg p{color:#1d2f42}
+#ssh{background:var(--ice);padding:clamp(64px,8vw,104px) 0}.sg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px 64px;margin-top:36px}.ways{width:100%;border-collapse:collapse;align-self:start;text-align:left}.ways th,.ways td{padding:17px 12px 17px 0;border-bottom:1px solid #8fbde6;font-weight:400}.ways thead th{padding-top:0;padding-bottom:12px;font-size:15px;color:#1d2f42;vertical-align:bottom}.ways tbody th{font-weight:700;font-size:18px}.ways a{display:inline-block;text-decoration:none;background:var(--ink);color:#fff;border-radius:7px;padding:4px 12px;margin:-4px 0;font-weight:600}.ways a:hover{background:#2a2d31}#ssh pre{font-size:14px}.code>span{position:absolute;left:20px;top:15px;font-size:15px;font-weight:600}@media(max-width:560px){.ways th,.ways td{padding-right:8px;font-size:15px}.ways tbody th{font-size:15px}.ways thead th{font-size:14px}.ways a{padding:4px 8px}}.sg p{color:#1d2f42}
 .code{position:relative;background:var(--ink);color:#e8edf1;border-radius:12px;margin:0 0 16px}.code pre{margin:0;padding:22px 20px;overflow-x:auto;font:14.5px/1.7 var(--mono);font-variant-ligatures:none}.code button{position:absolute;right:10px;top:10px;border:0;border-radius:7px;background:#3a3f45;color:#fff;font-size:14px;min-height:34px;padding:0 12px}.code.t pre{padding-top:54px}
 #build{padding:clamp(64px,8vw,104px) 0}
 footer{background:var(--ink);color:#c9d3dc;padding:44px 0;font-size:15px}footer .in{display:grid;grid-template-columns:auto minmax(0,1fr);gap:24px;align-items:center}footer img{width:72px}footer a{color:#8cc4ff}
@@ -145,23 +144,24 @@ footer{background:var(--ink);color:#c9d3dc;padding:44px 0;font-size:15px}footer 
 <video controls playsinline preload="none" poster="media/demo-poster.jpg" src="media/demo.mp4" aria-label="Silent captioned demo of previews, uploads and panes"></video></div></section>
 
 <section id="ssh"><div class="in"><h2>It uses the SSH config you already have</h2>
-<div class="sg"><div>
-<div class="route"><h3>Direct connection</h3><p>Run <code>ssh gpu-lab</code> with your existing alias. File transfers work without extra setup.</p></div>
-<div class="route"><h3>ProxyJump</h3><p>A standard jump host works the same way, because your Mac still authenticates to the final machine.</p></div>
-<div class="route"><h3>Credentials on a gateway</h3><p>If only the gateway can log in to the final machine, describe that second step with <code>RemoteCommand</code>.</p></div>
-</div><div>
-<div class="code t"><button data-copy>Copy</button><pre><code>Host lab-via-gateway
-    HostName gateway.example.org
-    RequestTTY force
-    RemoteCommand exec ssh -t -o BatchMode=yes compute-node</code></pre></div>
-<p>Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the app cannot confirm the final host, it stops and tells you.</p>
-<p style="margin-top:12px">The final machine must offer SFTP. If you type <code>ssh</code> inside a remote shell, open a new pane to that host before you transfer files.</p></div></div></div></section>
+<div class="sg"><table class="ways">
+<thead><tr><th scope="col">Connection</th><th scope="col">Server key on your Mac</th><th scope="col">Jump host</th><th scope="col">What to do</th></tr></thead>
+<tbody><tr><th scope="row">Direct</th><td>Yes</td><td>No</td><td>Nothing</td></tr>
+<tr><th scope="row">ProxyJump</th><td>Yes</td><td>Yes</td><td>Nothing</td></tr>
+<tr><th scope="row">Gateway login</th><td>No</td><td>Yes</td><td><a href="#gateway-config">Add this config</a></td></tr></tbody></table>
+<div><div class="code t" id="gateway-config"><span>Only for gateway login</span><button data-copy>Copy</button><pre><code>Host &lt;shortcut-name&gt;
+  HostName &lt;gateway-address&gt;
+  RequestTTY force
+  RemoteCommand exec ssh -t -o BatchMode=yes &lt;target-server&gt;</code></pre></div>
+<p>Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way.</p></div></div></div></section>
 
 <section id="build"><div class="in"><h2>Build it on your Mac</h2>
-<div class="sg"><div><p>This first public version is a source preview, so there is no signed download yet. The build has been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.</p>
+<div class="sg"><div><p>Download the Apple Silicon installer from <a href="https://github.com/ctbfl/embodied-terminal/releases">GitHub Releases</a>. Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.</p>
 <p style="margin-top:12px">After launch, open <strong>Settings</strong>, find <strong>Media Preview</strong>, and turn on <strong>Automatically preview copied media paths</strong>.</p>
 <p style="margin-top:12px">Your Ghostty themes, fonts and key bindings use the same configuration options. The <a href="https://ghostty.org/docs">Ghostty documentation</a> covers them.</p></div>
-<div><div class="code t"><button data-copy>Copy</button><pre><code>zig build -Demit-macos-app=false -Doptimize=ReleaseFast
+<div><div class="code t"><button data-copy>Copy</button><pre><code>git clone https://github.com/ctbfl/embodied-terminal.git
+cd embodied-terminal
+zig build -Demit-macos-app=false -Doptimize=ReleaseFast
 macos/build.nu --configuration ReleaseLocal
 open "macos/build/ReleaseLocal/Embodied Terminal.app"</code></pre></div>
 <p>If Xcode reports that the Metal Toolchain is missing, run <code>xcodebuild -downloadComponent MetalToolchain</code> first.</p></div></div></div></section>
@@ -170,8 +170,6 @@ open "macos/build/ReleaseLocal/Embodied Terminal.app"</code></pre></div>
 
 <script>
 {
-const REPO="https://github.com/ctbfl/embodied-terminal";
-for(const a of document.querySelectorAll("[data-repo]"))if(REPO){a.href=REPO;a.hidden=false}
 const $=i=>document.getElementById(i),demo=$("demo"),win=$("win"),card=$("card"),cb=$("cb"),sheet=$("sheet"),REMOTE="/home/lab/insertion";
 let timer=0,z=1,px=0,py=0,img=null,opener=null;
 const files={video:()=>media("video","media/rollout-017.mp4"),video2:()=>media("video","media/rollout-018.mp4"),image:()=>media("img","media/contact.jpg"),

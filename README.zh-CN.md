@@ -1,0 +1,112 @@
+<div align="center">
+
+<img src="docs/media/icon.png" width="128" alt="Embodied Terminal 图标">
+
+# Embodied Terminal
+
+[English](README.md) · **简体中文**
+
+**直接在终端查看机器人的运行结果。**
+
+基于 [Ghostty](https://github.com/ghostty-org/ghostty) 的 macOS 原生终端，面向机器人和具身智能研究。
+
+[功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
+
+<a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="复制远程路径后，运行录像在光标旁打开；放大图片可查看插入失败的细节"></a>
+
+<sub>界面演示使用示例数据。机器人视频由 MuJoCo 仿真生成。</sub>
+
+</div>
+
+机器人在一台机器上运行，策略模型在另一台训练，编程智能体把结果写到第三台。每次想看一段运行录像，都得敲一遍 `scp`，再到 Mac 上找下载的文件。
+
+用 Embodied Terminal，复制路径就能在光标旁打开文件。要把本地文件传回去，直接拖到对应的终端窗格里就行。
+
+## 功能
+
+### 复制路径即可预览
+
+在本地或 SSH 窗格中选中文件路径，按 <kbd>⌘</kbd><kbd>C</kbd>。文件会在光标旁的小窗口中打开，键盘焦点留在终端。
+
+| 类型 | 格式 |
+| --- | --- |
+| 视频 | MP4、MOV、M4V |
+| 图片 | PNG、JPEG、GIF、WebP、HEIC、TIFF、BMP |
+| 文档 | PDF，以及支持 LaTeX 独立公式的 Markdown |
+| 音频 | MP3、WAV、M4A、AIFF |
+
+展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远程预览支持最大 100 MB 的文件，Markdown 文件上限为 4 MB。
+
+### 阅读智能体的 Markdown 笔记和公式
+
+Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可以直接复制一段完整公式，连同两端的分隔符一起复制，即可单独预览该公式。
+
+<img src="docs/media/notes.png" width="100%" alt="远程 Markdown 笔记和已渲染的公式">
+
+### 拖放文件到当前远程机器
+
+从 Finder 把文件拖到 SSH 窗格即可上传。在支持此功能的 Linux 服务器上，上传窗口会默认使用远程 shell 的当前目录。按 <kbd>Tab</kbd> 可以补全远程目录名。
+
+上传完成后，点击 **Copy Remote Paths（复制远程路径）**，就能把路径粘贴给智能体。上传会保留远端已有的文件。
+
+<img src="docs/media/upload.png" width="100%" alt="自动填入远程目录的上传窗口">
+
+### 随时知道当前窗格连的是哪台机器
+
+每个窗格都会在提示符上方显示 SSH 主机，也可以添加自定义标题。机器人控制器、仿真机和训练服务器一眼就能区分。
+
+<img src="docs/media/panes.png" width="100%" alt="三个标有 SSH 主机和自定义标题的窗格">
+
+## 快速开始
+
+从 [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases) 获取 Apple Silicon 安装包。源码构建已用 Zig 0.17.1、Xcode 27.0 和 Nushell 0.117.0 验证。
+
+1. 在仓库根目录运行以下命令，构建并打开应用。
+
+   ```sh
+   zig build -Demit-macos-app=false -Doptimize=ReleaseFast
+   macos/build.nu --configuration ReleaseLocal
+   open "macos/build/ReleaseLocal/Embodied Terminal.app"
+   ```
+
+2. 打开 **Settings → Media Preview**，启用 **Automatically preview copied media paths（自动预览复制的媒体路径）**。
+3. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
+
+全新安装的 Xcode 还需要 Metal Toolchain。如果 `xcrun --sdk macosx metal --version` 提示缺少组件，请运行 `xcodebuild -downloadComponent MetalToolchain`。
+
+主题、字体和快捷键沿用 Ghostty 的配置选项。详见 [Ghostty 文档](https://ghostty.org/docs)。
+
+## SSH 配置
+
+Embodied Terminal 使用 `~/.ssh/config` 中的 SSH 别名。预览和上传都以当前窗格的 SSH 目标为准。如果应用无法确认最终主机，会先停止操作并给出提示。
+
+| 连接方式 | Mac 持有登录目标服务器的密钥 | 经跳板机 | 配置方式 |
+| --- | --- | --- | --- |
+| 直连 | 是 | 否 | 沿用现有配置 |
+| `ProxyJump` | 是 | 是 | 沿用现有配置 |
+| 先登录网关，再从网关登录目标 | 否 | 是 | 添加下方配置 |
+
+只有通过网关二次登录时，需要在 `~/.ssh/config` 中添加这一段。
+
+```sshconfig
+Host <shortcut-name>
+  HostName <gateway-address>
+  RequestTTY force
+  RemoteCommand exec ssh -t -o BatchMode=yes <target-server>
+```
+
+Mac 必须能免密 SSH 登录网关，网关也必须能免密 SSH 登录目标服务器。`<target-server>` 填网关用来访问目标服务器的名称或 SSH 别名。之后运行 `ssh <shortcut-name>`，文件就会传到最终的目标服务器。
+
+最终目标必须提供 SFTP。如果是在远程 shell 里又执行了一次 `ssh`，请先开一个直接连接到最终目标的窗格，再传输文件。脚本决定的连接目标无法用于自动传输。对于可读取远程 shell 当前目录的 Linux 服务器，上传窗口会自动填入该目录。
+
+## 开发
+
+运行 `macos/build.nu --action test` 执行 macOS 单元测试。
+
+使用 `python3 macos/install.py` 安装本地构建。安装器需要 Apple Development 签名身份，默认将应用安装到 `/Applications/Embodied Terminal.app`，让 Dock 快捷方式在更新后仍可使用。若本机已有改名前的版本，安装器会在原位置更新。更新包可从 [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases) 下载。
+
+[贡献指南](CONTRIBUTING.md) 介绍了项目如何跟进 Ghostty 上游。
+
+## 致谢与许可证
+
+Embodied Terminal 是 [Ghostty](https://github.com/ghostty-org/ghostty) 的一个分支，由独立于 Ghostty 官方团队的开发者维护。应用整体按 [GPL-3.0-or-later](LICENSE) 发布，Ghostty 原始代码沿用其 [MIT 许可证](LICENSES/Ghostty-MIT.txt) 和版权声明。详见 [版权与许可证声明](LICENSES/NOTICE.txt)。演示中的机器人模型来自 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie)。
