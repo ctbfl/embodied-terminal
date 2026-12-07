@@ -1,31 +1,59 @@
 import SwiftUI
 
 struct SettingsView: View {
-    // We need access to our app delegate to know if we're quitting or not.
-    @EnvironmentObject private var appDelegate: AppDelegate
+    @ObservedObject var remotePreview: RemotePreviewSettings
+    @State private var hostDraft = ""
+
+    private var hostCandidate: String { hostDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hostIsValid: Bool {
+        hostCandidate.isEmpty || SSHDestination.validated(hostCandidate) != nil
+    }
 
     var body: some View {
-        HStack {
-            Image("AppIconImage")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 128, height: 128)
+        Form {
+            Section("Media Preview") {
+                Toggle("Automatically preview copied media paths", isOn: $remotePreview.automaticPreview)
+                Text("Preview copied local files and paths from the current terminal pane.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading) {
-                Text("Coming Soon. 🚧").font(.title)
-                Text("You can't configure settings in the GUI yet. To modify settings, " +
-                     "edit the file at $HOME/.config/ghostty/config.ghostty and restart Ghostty.")
-                .multilineTextAlignment(.leading)
-                .lineLimit(nil)
+                LabeledContent("Default SSH server") {
+                    HStack {
+                        TextField("Default SSH server", text: $hostDraft, prompt: Text("SSH alias or user@host"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(saveHost)
+                        Button("Save", action: saveHost)
+                            .disabled(!hostIsValid || hostCandidate == (remotePreview.defaultHost ?? ""))
+                    }
+                }
+                if hostIsValid {
+                    Text("Used for missing absolute paths when no SSH pane is active.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Enter an SSH alias, hostname, IPv4 address, or user@host.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
         }
+        .formStyle(.grouped)
         .padding()
-        .frame(minWidth: 500, maxWidth: 500, minHeight: 156, maxHeight: 156)
+        .frame(width: 510, height: 276)
+        .onAppear { hostDraft = remotePreview.defaultHost ?? "" }
+    }
+
+    private func saveHost() {
+        guard hostIsValid else { return }
+        remotePreview.saveDefaultHost(hostCandidate)
+        hostDraft = remotePreview.defaultHost ?? ""
     }
 }
 
 struct SettingsView_Previews: PreviewProvider {
+    @MainActor
     static var previews: some View {
-        SettingsView()
+        SettingsView(remotePreview: RemotePreviewSettings())
     }
 }

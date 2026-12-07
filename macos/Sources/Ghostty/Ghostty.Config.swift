@@ -212,12 +212,14 @@ extension Ghostty {
         }
 
         var windowSaveState: String {
-            guard let config = self.config else { return "" }
+            let defaultState = Bundle.main.bundleIdentifier == "dev.embodied.ghostty" ? "never" : "default"
+            guard let config = self.config else { return defaultState }
             var v: UnsafePointer<Int8>?
             let key = "window-save-state"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return "" }
-            guard let ptr = v else { return "" }
-            return String(cString: ptr)
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))),
+                  let ptr = v else { return defaultState }
+            let state = String(cString: ptr)
+            return state == "default" ? defaultState : state
         }
 
         var windowPositionX: Int16? {

@@ -6,6 +6,7 @@ const cli_args = @import("args.zig");
 const diagnostics = @import("diagnostics.zig");
 const Action = @import("ghostty.zig").Action;
 const DiskCache = @import("ssh_cache.zig").DiskCache;
+const ssh_session = @import("ssh_session.zig");
 const internal_os = @import("../os/main.zig");
 const terminfopkg = @import("../terminfo/main.zig");
 const global = @import("../global.zig");
@@ -19,6 +20,9 @@ const usage =
     \\  --forward-env[=bool]  Send Ghostty env vars to the remote. Default: true.
     \\  --terminfo[=bool]     Install Ghostty terminfo on first connect. Default: true.
     \\  --cache[=bool]        Use the terminfo install cache. Default: true.
+    \\  --mouse-cleanup[=bool]  Reset terminal input modes after a disconnect.
+    \\  --reconnect           Keep a remote tmux session and reattach after a drop.
+    \\  --session=<name>      Choose the remote tmux session name with --reconnect.
     \\  --ssh=<path>          Path to the ssh binary. Default: first `ssh` on PATH.
     \\  --verbose             Print +ssh status lines to stderr.
     \\  --help                Show full help.
@@ -42,6 +46,12 @@ pub const Options = struct {
 
     /// When false, both cache read and write are bypassed.
     cache: bool = true,
+
+    @"mouse-cleanup": bool = true,
+
+    reconnect: bool = false,
+
+    session: ?[]const u8 = null,
 
     /// The wrapped `ssh` binary.
     /// `/`-containing values are treated as paths; otherwise resolved via PATH.
@@ -112,7 +122,7 @@ pub const Options = struct {
 /// nothing to collide.
 ///
 /// This is typically called via Ghostty's shell integration. When
-/// `shell-integration-features` includes `ssh-env` or `ssh-terminfo`,
+/// `shell-integration-features` includes an SSH feature,
 /// each shell defines an `ssh` function that runs:
 ///
 ///     ghostty +ssh <flags> -- "$@"
@@ -179,6 +189,14 @@ pub const Options = struct {
 ///
 ///   * `--ssh=<path>`: Path to the `ssh` binary to execute. Default: the
 ///     first `ssh` found on `PATH`.
+///   * `--mouse-cleanup=<bool>`: Reset mouse and keyboard modes when an
+///     interactive SSH connection breaks. Default: `true`.
+///   * `--reconnect`: Run or attach to a remote tmux session. Pass a single
+///     SSH destination and configure connection options in `~/.ssh/config`.
+///     Requires tmux on the remote host and non-interactive authentication
+///     for automatic retries. Press Ctrl+C while waiting to cancel retries.
+///   * `--session=<name>`: Choose a session to reuse with `--reconnect`.
+///     If omitted, a fresh name is generated for the pane.
 ///
 ///   * `--verbose`: Print +ssh status lines to stderr, and surface
 ///     remote stderr during the terminfo install.
@@ -268,6 +286,19 @@ fn runInner(
         return 2;
     }
 
+    const interactive = if (comptime builtin.os.tag == .windows) false else std.c.isatty(0) == 1 and std.c.isatty(1) == 1 and std.c.isatty(2) == 1;
+    const destination = ssh_session.interactiveDestination(opts._ssh_args.items);
+    if (opts.reconnect and (!interactive or destination == null)) {
+        try stderr.writeAll("Error: --reconnect requires a terminal and one SSH alias or user@host. Set connection options in ~/.ssh/config.\n");
+        return 2;
+    }
+    if (opts.session) |name| {
+        if (!opts.reconnect or !sessionNameValid(name)) {
+            try stderr.writeAll("Error: --session requires --reconnect and a name of up to 64 letters, digits, hyphens or underscores.\n");
+            return 2;
+        }
+    }
+
     const session: struct {
         term: []const u8,
         to_cache: ?struct { cache: DiskCache, dest: []const u8 } = null,
@@ -353,9 +384,28 @@ fn runInner(
     });
     verbosePrint(opts, stderr, "exec: {f}", .{Joined{ .items = argv }});
 
-    const exit_code = childExec(argv, if (environ_map) |*m| m else null) catch |err| {
-        try stderr.print("Error: failed to run {s}: {t}\n", .{ argv[0], err });
-        return 1;
+    const child_env = if (environ_map) |*m| m else null;
+    const exit_code = if (opts.reconnect)
+        try reconnectSession(alloc, opts, stderr, env_opts, destination.?, child_env)
+    else plain: {
+        const login = if (interactive) ssh_session.transferInvocation(opts._ssh_args.items) else null;
+        const config = if (login != null and ssh_session.isEnabled())
+            sshConfig(alloc, opts.ssh, opts._ssh_args.items)
+        else
+            null;
+        const pane = if (interactive)
+            try ssh_session.start(alloc, opts.ssh, env_opts, opts._ssh_args.items, login, config)
+        else
+            ssh_session.Session{};
+        defer pane.deinit();
+
+        const child_argv = pane.argv() orelse argv;
+        const code = childExec(child_argv, child_env) catch |err| {
+            try stderr.print("Error: failed to run {s}: {t}\n", .{ argv[0], err });
+            break :plain 1;
+        };
+        if (interactive and opts.@"mouse-cleanup" and code >= 128) resetInputModes();
+        break :plain code;
     };
     verbosePrint(opts, stderr, "exit: {d}", .{exit_code});
 
@@ -387,6 +437,102 @@ fn runInner(
     };
 
     return exit_code;
+}
+
+fn sessionNameValid(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64) return false;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return false;
+    }
+    return true;
+}
+
+fn resetInputModes() void {
+    // Clear the kitty keyboard stack on both screens and restore the local
+    // shell's normal screen and cursor. Preserve scrollback and the history.
+    std.Io.File.stdout().writeStreamingAll(global.io(), reset_input_modes) catch {};
+}
+
+const reset_input_modes = "\x1b[<255u\x1b[=0;1u\x1b[?1049l\x1b[<255u\x1b[=0;1u" ++
+    "\x1b[?9;1000;1002;1003;1004;1005;1006;1015;1016l\x1b[?25h";
+
+test "SSH disconnect clears mouse and kitty keyboard modes without clearing the primary screen" {
+    const testing = std.testing;
+    const terminal = @import("../terminal/main.zig");
+    var state: terminal.Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer state.deinit(testing.allocator);
+    var stream: terminal.TerminalStream = .init(.{ .allocator = testing.allocator, .handler = .init(&state) });
+    defer stream.deinit();
+
+    stream.nextSlice("retained text\x1b[=5;1u\x1b[>1u\x1b[?1049h\x1b[>1u\x1b[?1003;1006h\x1b[?25l");
+    try testing.expectEqual(.any, state.flags.mouse_event);
+    try testing.expectEqual(.alternate, state.screens.active_key);
+    try testing.expect(state.screens.active.kitty_keyboard.current().int() != 0);
+
+    stream.nextSlice(reset_input_modes);
+    try testing.expectEqual(.none, state.flags.mouse_event);
+    try testing.expectEqual(.x10, state.flags.mouse_format);
+    try testing.expectEqual(.primary, state.screens.active_key);
+    try testing.expectEqual(0, state.screens.active.kitty_keyboard.current().int());
+    try testing.expect(state.modes.get(.cursor_visible));
+    const text = try state.plainString(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("retained text", text);
+}
+
+fn reconnectSession(
+    alloc: Allocator,
+    opts: *const Options,
+    stderr: *std.Io.Writer,
+    env_opts: []const []const u8,
+    destination: []const u8,
+    child_env: ?*const std.process.Environ.Map,
+) !u8 {
+    var random: [8]u8 = undefined;
+    std.Io.random(global.io(), &random);
+    const name = opts.session orelse try alloc.print("ghostty-{x}", .{&random});
+    const exact_name = try alloc.print("={s}", .{name});
+    // Create or find the session once. A later retry only attaches, so a
+    // deliberately closed or lost remote session cannot silently start afresh.
+    const create = try alloc.print(
+        "command -v tmux >/dev/null || {{ echo 'Ghostty reconnect requires tmux on the server.' >&2; exit 127; }}; " ++
+            "tmux has-session -t '{s}' 2>/dev/null || exec tmux new-session -Ad -s '{s}'",
+        .{ exact_name, name },
+    );
+    const attach = try alloc.print("exec tmux attach-session -t '{s}'", .{exact_name});
+    const base = try std.mem.concat(alloc, []const u8, &.{
+        &.{ opts.ssh, "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3" },
+        env_opts,
+    });
+    const create_argv = try std.mem.concat(alloc, []const u8, &.{ base, &.{ "-T", "--", destination, create } });
+    const attach_argv = try std.mem.concat(alloc, []const u8, &.{ base, &.{ "-tt", "--", destination, attach } });
+    const retry_argv = try std.mem.concat(alloc, []const u8, &.{
+        base, &.{ "-o", "BatchMode=yes", "-tt", "--", destination, attach },
+    });
+
+    const initial = try childExec(create_argv, child_env);
+    if (initial != 0) return initial;
+    try stderr.print("Ghostty remote session: {s}\n", .{name});
+    try stderr.flush();
+
+    var next_argv = attach_argv;
+    var delay: i64 = 2;
+    while (true) {
+        const started = std.Io.Timestamp.now(global.io(), .awake);
+        const status = active: {
+            const pane = try ssh_session.registerReconnect(alloc, destination);
+            defer pane.deinit();
+            break :active try childExec(next_argv, child_env);
+        };
+        if (status != 255) return status;
+        if (opts.@"mouse-cleanup") resetInputModes();
+        if (started.durationTo(std.Io.Timestamp.now(global.io(), .awake)).toSeconds() >= 15) delay = 2;
+        try stderr.print("SSH disconnected from {s}; retrying in {d}s (Ctrl+C to stop).\n", .{ destination, delay });
+        try stderr.flush();
+        try std.Io.sleep(global.io(), .fromSeconds(delay), .awake);
+        delay = @min(delay * 2, 15);
+        next_argv = retry_argv;
+    }
 }
 
 /// Log to `.ssh` and, if `--verbose`, also print to stderr.
@@ -466,6 +612,14 @@ fn resolveDestination(
     ssh: []const u8,
     args: []const []const u8,
 ) ?[]const u8 {
+    return parseDestination(alloc, sshConfig(alloc, ssh, args) orelse return null);
+}
+
+fn sshConfig(
+    alloc: Allocator,
+    ssh: []const u8,
+    args: []const []const u8,
+) ?[]const u8 {
     const argv = std.mem.concat(alloc, []const u8, &.{
         &.{ ssh, "-G" },
         args,
@@ -479,7 +633,7 @@ fn resolveDestination(
         return null;
     };
     checkExit(result.term, "ssh -G") catch return null;
-    return parseDestination(alloc, result.stdout);
+    return result.stdout;
 }
 
 /// Parse `ssh -G` output for `user`, `hostname` and `port` and return the

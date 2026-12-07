@@ -12,7 +12,7 @@
   <url type="vcs-browser">https://github.com/ghostty-org/ghostty</url>
   <summary>Ghostty is a fast, feature-rich, and cross-platform terminal emulator</summary>
   <metadata_license>MIT</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <content_rating type="oars-1.1" />
   <developer id="com.mitchellh">
     <name>Mitchell Hashimoto</name>

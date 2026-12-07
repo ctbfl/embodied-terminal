@@ -29,10 +29,32 @@ extension Ghostty {
             surfaceFocus || lastFocusedSurface?.value === surfaceView
         }
 
+        private var unfocusedShade: Color? {
+            guard isSplit, !isFocusedSurface else { return nil }
+            let opacity = ghostty.config.unfocusedSplitOpacity
+            guard opacity > 0 else { return nil }
+            return ghostty.config.unfocusedSplitFill.opacity(opacity)
+        }
+
         var body: some View {
+            let shade = unfocusedShade
+            let backgroundColor = surfaceView.backgroundColor ?? surfaceView.derivedConfig.backgroundColor
+            VStack(spacing: 0) {
+                SSHPaneTitleBar(
+                    surfaceView: surfaceView,
+                    sshSession: surfaceView.sshSession,
+                    backgroundColor: backgroundColor.opacity(surfaceView.derivedConfig.backgroundOpacity),
+                    unfocusedShade: shade,
+                    dividerColor: ghostty.config.splitDividerColor)
+                terminalContent(unfocusedShade: shade)
+            }
+            .overlay { SSHUploadDropOverlay(upload: surfaceView.sshUpload) }
+        }
+
+        private func terminalContent(unfocusedShade: Color?) -> some View {
             let center = NotificationCenter.default
 
-            ZStack {
+            return ZStack {
                 // We use a GeometryReader to get the frame bounds so that our metal surface
                 // is up to date. See TerminalSurfaceView for why we don't use the NSView
                 // resize callback.
@@ -151,14 +173,10 @@ extension Ghostty {
                 // If we're part of a split view and don't have focus, we put a semi-transparent
                 // rectangle above our view to make it look unfocused. We include the last
                 // focused surface so this still works while SwiftUI focus is temporarily nil.
-                if isSplit && !isFocusedSurface {
-                    let overlayOpacity = ghostty.config.unfocusedSplitOpacity
-                    if overlayOpacity > 0 {
-                        Rectangle()
-                            .fill(ghostty.config.unfocusedSplitFill)
-                            .allowsHitTesting(false)
-                            .opacity(overlayOpacity)
-                    }
+                if let unfocusedShade {
+                    Rectangle()
+                        .fill(unfocusedShade)
+                        .allowsHitTesting(false)
                 }
 
                 // Grab handle for dragging the window. We want this to appear at the very

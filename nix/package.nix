@@ -106,7 +106,7 @@ in
     postInstall = ''
       terminfo_src=${
         if stdenv.hostPlatform.isDarwin
-        then ''"$out/Applications/Ghostty.app/Contents/Resources/terminfo"''
+        then ''"$out/Applications/Embodied Terminal.app/Contents/Resources/terminfo"''
         else "$out/share/terminfo"
       }
 
@@ -174,7 +174,7 @@ in
 
     meta = {
       homepage = "https://ghostty.org";
-      license = lib.licenses.mit;
+      license = lib.licenses.gpl3Plus;
       platforms = [
         "x86_64-linux"
         "aarch64-linux"

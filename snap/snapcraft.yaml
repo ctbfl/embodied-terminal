@@ -9,7 +9,7 @@ confinement: classic
 contact: https://github.com/ghostty-org/ghostty/discussions
 issues: https://github.com/ghostty-org/ghostty/issues
 website: https://ghostty.org
-license: MIT
+license: GPL-3.0-or-later
 icon: images/icons/icon_512.png
 adopt-info: ghostty
 

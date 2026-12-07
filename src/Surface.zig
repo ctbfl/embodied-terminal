@@ -1120,7 +1120,7 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             },
         },
 
-        .pwd_change => |w| {
+        inline .pwd_change, .ssh_pwd => |w, tag| {
             defer w.deinit();
 
             var stack_buf: [256]u8 = undefined;
@@ -1131,7 +1131,7 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
 
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
-                .pwd,
+                if (tag == .ssh_pwd) .ssh_pwd else .pwd,
                 .{ .pwd = str },
             );
         },

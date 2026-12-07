@@ -1,0 +1,47 @@
+name: macOS build and test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: Install Nushell
+        run: brew install nushell
+      - name: Prepare the Metal Toolchain
+        run: |
+          if ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+      - name: Test SSH core and action definitions
+        run: zig build test -Demit-macos-app=false -Demit-xcframework=false -Dtest-filter=SSH -Dtest-filter='ghostty.h Action.Key' --summary all
+      - name: Build the native framework
+        run: zig build -Demit-macos-app=false -Doptimize=ReleaseFast -Dxcframework-target=native
+      - name: Build and test the macOS app
+        run: macos/build.nu --configuration Debug --action test
+      - name: Verify the app identity and bundled icon
+        run: |
+          app="macos/build/Debug/Embodied Terminal.app"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.embodied.terminal.debug
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$plist")" = "Embodied Terminal"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist")" = "Embodied Terminal"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$plist")" = EmbodiedTerminalIcon
+          test -f "$app/Contents/Resources/EmbodiedTerminalIcon.icns"
+          test ! -e "$app/Contents/Resources/Ghostty.icns"
+          if /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$plist" >/dev/null 2>&1; then
+            exit 1
+          fi

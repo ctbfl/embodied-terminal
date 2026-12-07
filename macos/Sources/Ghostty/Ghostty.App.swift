@@ -665,6 +665,16 @@ extension Ghostty {
             case GHOSTTY_ACTION_PWD:
                 pwdChanged(app, target: target, v: action.action.pwd)
 
+            case GHOSTTY_ACTION_SSH_PWD:
+                if target.tag == GHOSTTY_TARGET_SURFACE,
+                   let surface = target.target.surface,
+                   let view = self.surfaceView(from: surface),
+                   let rawReport = action.action.ssh_pwd.pwd,
+                   let report = String(cString: rawReport, encoding: .utf8) {
+                    let session = view.sshSession
+                    DispatchQueue.main.async { session.reportDirectory(report) }
+                }
+
             case GHOSTTY_ACTION_OPEN_CONFIG:
                 openConfig(app)
 

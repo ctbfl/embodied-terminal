@@ -11,6 +11,7 @@ import SwiftUI
 class UpdateController {
     private(set) var updater: SPUUpdater
     private let userDriver: UpdateDriver
+    private let hasUpdateFeed: Bool
 
     var viewModel: UpdateViewModel {
         userDriver.viewModel
@@ -24,6 +25,8 @@ class UpdateController {
     /// Initialize a new update controller.
     init() {
         let hostBundle = Bundle.main
+        self.hasUpdateFeed = (hostBundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)
+            .flatMap(URL.init(string:))?.scheme == "https"
         self.userDriver = UpdateDriver(
             viewModel: .init(),
             hostBundle: hostBundle)
@@ -40,6 +43,7 @@ class UpdateController {
     /// This must be called before the updater can check for updates. If starting fails,
     /// the error will be shown to the user.
     func startUpdater() {
+        guard hasUpdateFeed else { return }
         do {
             try updater.start()
         } catch {
@@ -60,6 +64,7 @@ class UpdateController {
     ///
     /// This is typically connected to a menu item action.
     func checkForUpdates() {
+        guard hasUpdateFeed else { return }
         // If we're already idle, then just check for updates immediately.
         if viewModel.state == .idle {
             updater.checkForUpdates()

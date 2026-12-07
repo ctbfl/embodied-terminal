@@ -566,7 +566,7 @@ language: ?[:0]const u8 = null,
 /// The second directory is the `themes` subdirectory of the Ghostty resources
 /// directory. Ghostty ships with a multitude of themes that will be installed
 /// into this directory. On macOS, this list is in the
-/// `Ghostty.app/Contents/Resources/ghostty/themes` directory. On Linux, this
+/// `Embodied Terminal.app/Contents/Resources/ghostty/themes` directory. On Linux, this
 /// list is in the `share/ghostty/themes` directory (wherever you installed the
 /// Ghostty "share" directory.
 ///
@@ -2972,13 +2972,15 @@ keybind: Keybinds = .{},
 ///     cache manually using various arguments.
 ///     (Available since: 1.2.0)
 ///
+///   * `ssh-mouse-cleanup` - Reset interactive terminal input modes if SSH
+///     disconnects. Enabled by default on macOS.
+///
 ///   * `path` - Add Ghostty's binary directory to PATH. This ensures the `ghostty`
 ///     command is available in the shell even if shell init scripts reset PATH.
 ///     This is particularly useful on macOS where PATH is often overridden by
 ///     system scripts. The directory is only added if not already present.
 ///
-/// SSH features work independently and can be combined for optimal experience:
-/// when both `ssh-env` and `ssh-terminfo` are enabled, Ghostty will install its
+/// When both `ssh-env` and `ssh-terminfo` are enabled, Ghostty will install its
 /// terminfo on remote hosts and use `xterm-ghostty` as TERM, falling back to
 /// `xterm-256color` with environment variables if terminfo installation fails.
 @"shell-integration-features": ShellIntegrationFeatures = .{},
@@ -8895,6 +8897,7 @@ pub const ShellIntegrationFeatures = packed struct {
     sudo: bool = false,
     title: bool = true,
     @"ssh-env": bool = false,
+    @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos,
     @"ssh-terminfo": bool = false,
     path: bool = true,
 };

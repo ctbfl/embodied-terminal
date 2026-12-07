@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 import OSLog
@@ -170,6 +171,9 @@ class AppDelegate: NSObject,
 
     private let appIconUpdater = AppIconUpdater()
 
+    @MainActor private lazy var mediaPreview = MediaPreviewCoordinator()
+    @MainActor private var settingsWindow: NSWindow?
+
     @MainActor private lazy var menuShortcutManager = Ghostty.MenuShortcutManager()
 
     override init() {
@@ -332,6 +336,8 @@ class AppDelegate: NSObject,
         // Setup signal handlers
         setupSignals()
 
+        mediaPreview.start()
+
         switch Ghostty.launchSource {
         case .app:
             // Don't have to do anything.
@@ -420,6 +426,7 @@ class AppDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        mediaPreview.stop()
         // We have no notifications we want to persist after death,
         // so remove them all now. In the future we may want to be
         // more selective and only remove surface-targeted notifications.
@@ -552,7 +559,7 @@ class AppDelegate: NSObject,
             // may want to show this as a sheet on the focused window (especially if we're
             // opening a tab). I'm not sure.
             let alert = NSAlert()
-            alert.messageText = "Allow Ghostty to execute \"\(filename)\"?"
+            alert.messageText = "Allow Embodied Terminal to execute \"\(filename)\"?"
             alert.addButton(withTitle: "Allow")
             alert.addButton(withTitle: "Cancel")
             alert.alertStyle = .warning
@@ -680,8 +687,10 @@ class AppDelegate: NSObject,
         return event
     }
 
-    @objc private func windowDidBecomeKey(_ notification: Notification) {
-        syncFloatOnTopMenu(notification.object as? NSWindow)
+    @MainActor @objc private func windowDidBecomeKey(_ notification: Notification) {
+        let window = notification.object as? NSWindow
+        mediaPreview.windowDidBecomeKey(window)
+        syncFloatOnTopMenu(window)
     }
 
     @objc private func quickTerminalDidChangeVisibility(_ notification: Notification) {
@@ -995,6 +1004,20 @@ class AppDelegate: NSObject,
     }
 
     // MARK: - IB Actions
+
+    @MainActor @IBAction func showSettings(_ sender: Any?) {
+        if settingsWindow == nil {
+            let controller = NSHostingController(rootView: SettingsView(remotePreview: mediaPreview.settings))
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Settings"
+            window.styleMask = [.titled, .closable]
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        settingsWindow?.makeKeyAndOrderFront(sender)
+    }
 
     @IBAction func openConfig(_ sender: Any?) {
         ghostty.openConfig()
@@ -1378,7 +1401,7 @@ extension AppDelegate {
         if controllersNeedConfirmation.count == 1 {
             Task {
                 let response = await controllersNeedConfirmation[0].confirmCloseAsync(
-                    messageText: "Quit Ghostty?",
+                    messageText: "Quit Embodied Terminal?",
                     informativeText: "The terminal still has a running process. If you quit, the process will be killed.",
                     confirmButtonTitle: "Terminate",
                 )
@@ -1412,7 +1435,7 @@ extension AppDelegate {
         Task {
             for controller in controllers {
                 let response = await controller.confirmCloseAsync(
-                    messageText: "Quit Ghostty?",
+                    messageText: "Quit Embodied Terminal?",
                     informativeText: "The terminal still has a running process. If you quit, the process will be killed.",
                     confirmButtonTitle: "Terminate",
                 )

@@ -8,6 +8,11 @@ import GhosttyKit
 extension Ghostty {
     /// The NSView implementation for a terminal surface.
     class SurfaceView: OSSurfaceView, Codable, Identifiable {
+        @Published var paneLabel: String?
+
+        let sshSession = PaneSSHSession()
+        lazy var sshUpload = SSHPaneUpload(surface: self, session: sshSession)
+
         // The current title of the surface as defined by the pty. This can be
         // changed with escape codes.
         @Published private(set) var title: String = "" {
@@ -292,10 +297,10 @@ extension Ghostty {
                 return String(cString: text.text)
             }
 
-            // Set a timer to show the ghost emoji after 500ms if no title is set
+            // Show the default title after 500 ms if the terminal has not supplied one.
             titleFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 if let self = self, self.title.isEmpty {
-                    self.title = "👻"
+                    self.title = BaseTerminalController.defaultWindowTitle
                 }
             }
 
@@ -384,7 +389,8 @@ extension Ghostty {
             ) { [weak self] event in self?.localEventHandler(event) }
 
             // Setup our surface. This will also initialize all the terminal IO.
-            let surface_cfg = baseConfig ?? SurfaceConfiguration()
+            var surface_cfg = baseConfig ?? SurfaceConfiguration()
+            surface_cfg.environmentVariables["GHOSTTY_SSH_SESSION_DIR"] = sshSession.directory.path
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
                 ghostty_surface_new(app, &surface_cfg_c)
             }
@@ -1620,9 +1626,11 @@ extension Ghostty {
 
             // If we have a selection, add copy
             if let text = self.accessibilitySelectedText(), text.count > 0 {
-                menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
             }
             menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
+
+            sshUpload.addMenuItems(to: menu)
 
             menu.addItem(.separator())
             item = menu.addItem(withTitle: "Split Right", action: #selector(splitRight(_:)), keyEquivalent: "")
@@ -1649,6 +1657,9 @@ extension Ghostty {
             item = menu.addItem(withTitle: "Change Tab Title...", action: #selector(BaseTerminalController.changeTabTitle(_:)), keyEquivalent: "")
             item.setImageIfDesired(systemSymbolName: "pencil.line")
             item = menu.addItem(withTitle: "Change Terminal Title...", action: #selector(changeTitle(_:)), keyEquivalent: "")
+            item = menu.addItem(withTitle: "Set Temporary Pane Title…", action: #selector(changePaneLabel(_:)), keyEquivalent: "")
+            item.target = self
+            item.setImageIfDesired(systemSymbolName: "text.cursor")
 
             return menu
         }
@@ -1789,6 +1800,25 @@ extension Ghostty {
 
         @IBAction func changeTitle(_ sender: Any) {
             promptTitle()
+        }
+
+        @objc private func changePaneLabel(_ sender: Any?) {
+            guard let window else { return }
+            let alert = NSAlert()
+            alert.messageText = "Temporary Pane Title"
+            alert.informativeText = "Leave blank to clear the title."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
+            field.stringValue = paneLabel ?? ""
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn else { return }
+                let label = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                self?.paneLabel = label.isEmpty ? nil : label
+            }
         }
 
         /// Show a user notification and associate it with this surface
@@ -2319,12 +2349,29 @@ extension Ghostty.SurfaceView {
             return []
         }
 
+        sshUpload.beginDrag(hasFiles: types.contains(.fileURL))
+
         // We use copy to get the proper icon
         return .copy
     }
 
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        sshUpload.updateDrag()
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        sshUpload.endDrag()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        sshUpload.endDrag()
+    }
+
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
+        defer { sshUpload.endDrag() }
+        if let handled = sshUpload.performDrop(from: pb) { return handled }
 
         let content = pb.getOpinionatedStringContents()
 
@@ -2339,6 +2386,7 @@ extension Ghostty.SurfaceView {
 
         return false
     }
+
 }
 
 // MARK: Accessibility

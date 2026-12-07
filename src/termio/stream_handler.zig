@@ -1509,6 +1509,21 @@ pub const StreamHandler = struct {
     }
 
     fn reportPwd(self: *StreamHandler, url: []const u8) !void {
+        const ssh_prefix = "ghostty-ssh-cwd://";
+        if (comptime builtin.target.os.tag == .macos) {
+            if (std.mem.startsWith(u8, url, ssh_prefix)) {
+                const report = url[ssh_prefix.len..];
+                if (report.len <= 4096 and std.mem.indexOfScalar(u8, report, 0) == null) {
+                    if (apprt.surface.Message.WriteReq.init(self.alloc, report)) |req| {
+                        self.surfaceMessageWriter(.{ .ssh_pwd = req });
+                    } else |err| {
+                        log.warn("error forwarding SSH directory report: {}", .{err});
+                    }
+                }
+                return;
+            }
+        }
+
         // Special handling for the empty URL. We treat the empty URL
         // as resetting the pwd as if we never saw a pwd. I can't find any
         // other terminal that does this but it seems like a reasonable

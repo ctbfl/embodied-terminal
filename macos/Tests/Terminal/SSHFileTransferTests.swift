@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct SSHFileTransferTests {
+    @Test func aRelayedTransferPinsBothHopsToTheirControlSockets() throws {
+        let socket = "/tmp/embodied-ssh-0123456789abcdef0123456789abcdef/s"
+        let route = SSHFileTransfer.Route(socket: socket, relayTarget: "compute-node")
+        let arguments = SSHFileTransfer.arguments(for: .pane(alias: "lab-via-gateway", route: route, shellPID: 100))
+        #expect(arguments.contains(socket))
+        #expect(arguments.contains("ProxyCommand=false"))
+        #expect(Array(arguments.suffix(3).prefix(2)) == ["--", "lab-via-gateway"])
+        let inner = try #require(arguments.last)
+        #expect(inner.contains("-S \(socket)"))
+        #expect(inner.contains("ProxyCommand=false"))
+        #expect(inner.hasSuffix("-s -- compute-node sftp"))
+    }
+
+    @Test func aConfiguredDefaultCannotClearAnUnconfirmedRemoteCommand() {
+        let arguments = SSHFileTransfer.arguments(for: .defaultHost("compute-node"))
+        #expect(!arguments.contains("RemoteCommand=none"))
+        #expect(SSHFileTransfer.isDirectFileTarget("proxyjump gateway.example.org\n"))
+        #expect(!SSHFileTransfer.isDirectFileTarget("remotecommand exec ssh compute-node\n"))
+        #expect(!SSHFileTransfer.isDirectFileTarget("sessiontype none\n"))
+    }
+
+    @Test func foregroundShellGroupSupportsParenthesesInProcessNames() {
+        #expect(SFTPClient.foregroundProcessGroup(from: "10 (a shell (login)) S 2 10 10 1 24 0") == 24)
+        #expect(SFTPClient.foregroundProcessGroup(from: "10 (shell) S 2 10 10 0 -1 0") == nil)
+    }
+
+    @Test func uploadsWithLiteralNamesAndKeepsBothFiles() throws {
+        try withSFTPServer { client, root in
+            let source = root.appendingPathComponent("report [final] + café.txt")
+            let target = root.appendingPathComponent("remote folder")
+            let payload = Data("agent input".utf8)
+            try payload.write(to: source)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            try client.checkDirectory(target.path)
+            #expect(try client.directories(in: root.path, matching: "remote") == ["remote folder"])
+            try client.checkDirectory(client.realPath("."))
+
+            let first = try client.upload(source, to: target.path, checkCancellation: {}, progress: { _ in })
+            let second = try client.upload(source, to: target.path, checkCancellation: {}, progress: { _ in })
+
+            #expect((first as NSString).lastPathComponent == "report [final] + café.txt")
+            #expect((second as NSString).lastPathComponent == "report [final] + café 2.txt")
+            #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == payload)
+            #expect(try Data(contentsOf: URL(fileURLWithPath: second)) == payload)
+
+            let download = root.appendingPathComponent("downloaded.txt")
+            try client.download(second, to: download, maxBytes: 1024, checkCancellation: {})
+            #expect(try Data(contentsOf: download) == payload)
+        }
+    }
+
+    @Test func cancelledUploadRemovesItsTemporaryFile() throws {
+        try withSFTPServer { client, root in
+            let source = root.appendingPathComponent("large.bin")
+            let target = root.appendingPathComponent("upload")
+            try Data(repeating: 0x41, count: 96 * 1024).write(to: source)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            var written: UInt64 = 0
+
+            #expect(throws: CancellationError.self) {
+                _ = try client.upload(source, to: target.path, checkCancellation: {
+                    if written > 0 { throw CancellationError() }
+                }, progress: { written = $0 })
+            }
+            #expect(written > 0)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+        }
+    }
+
+    private func withSFTPServer(
+        _ body: (SFTPClient, URL) throws -> Void
+    ) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let input = Pipe()
+        let output = Pipe()
+        let diagnostics = Pipe()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/libexec/sftp-server")
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = diagnostics
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+
+        let client = try SFTPClient(input: input.fileHandleForWriting, output: output.fileHandleForReading,
+                                    diagnostics: diagnostics.fileHandleForReading)
+        try body(client, root)
+    }
+}

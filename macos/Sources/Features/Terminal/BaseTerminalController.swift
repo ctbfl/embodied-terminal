@@ -32,6 +32,8 @@ class BaseTerminalController: NSWindowController,
                               TerminalViewModel,
                               ClipboardConfirmationViewDelegate,
                               FullscreenDelegate {
+    static let defaultWindowTitle = "Embodied Terminal"
+
     /// Weak surface-to-controller ownership independent of AppKit's transient
     /// view and window attachment state.
     private static let surfaceControllers =
@@ -107,7 +109,7 @@ class BaseTerminalController: NSWindowController,
     }
 
     /// The last computed title from the focused surface (without the override).
-    private var lastComputedTitle: String = "👻"
+    private var lastComputedTitle = BaseTerminalController.defaultWindowTitle
 
     /// The time that undo/redo operations that contain running ptys are valid for.
     var undoExpiration: Duration {
@@ -515,7 +517,11 @@ class BaseTerminalController: NSWindowController,
     /// This also updates the undo manager to support restoring this node.
     ///
     /// This does no confirmation and assumes confirmation is already done.
-    private func removeSurfaceNode(_ node: SplitTree<Ghostty.SurfaceView>.Node) {
+    private func removeSurfaceNode(_ node: SplitTree<Ghostty.SurfaceView>.Node, closing: Bool = true) {
+        if closing {
+            for surface in node { surface.paneLabel = nil }
+        }
+
         // Move focus if the closed surface was focused and we have a next target
         let nextFocus: Ghostty.SurfaceView? = if node.contains(
             where: { $0 == focusedSurface }
@@ -895,12 +901,12 @@ class BaseTerminalController: NSWindowController,
                 .store(in: &focusedSurfaceCancellables)
         } else {
             // There is no surface to listen to titles for.
-            titleDidChange(to: "👻")
+            titleDidChange(to: Self.defaultWindowTitle)
         }
     }
 
     private func computeTitle(title: String, bell: Bool) -> String {
-        var result = title
+        var result = title.isEmpty ? Self.defaultWindowTitle : title
         if bell && ghostty.config.bellFeatures.contains(.title) {
             result = "🔔 \(result)"
         }
@@ -1034,7 +1040,7 @@ class BaseTerminalController: NSWindowController,
         }
 
         // Remove the node from the source.
-        sourceController.removeSurfaceNode(sourceNode)
+        sourceController.removeSurfaceNode(sourceNode, closing: false)
 
         // Add in the surface to our tree
         replaceSurfaceTree(
@@ -1232,6 +1238,7 @@ class BaseTerminalController: NSWindowController,
         guard let window else { return }
 
         for surfaceView in surfaceTree {
+            surfaceView.paneLabel = nil
             cancelPendingClipboardConfirmation(for: surfaceView)
         }
 

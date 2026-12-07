@@ -1,0 +1,11 @@
+Embodied Terminal
+Copyright (c) 2026 Junshan Huang, Embodied Terminal contributors
+
+The combined Embodied Terminal application is distributed under the
+GNU General Public License, version 3 or, at your option, any later
+version. The full text is included in LICENSE.
+
+This application incorporates Ghostty. Copyright (c) 2024 Mitchell
+Hashimoto, Ghostty contributors. The original Ghostty code retains
+its MIT license, reproduced in Ghostty-MIT.txt. Third-party components
+retain the licenses and copyright notices supplied with them.

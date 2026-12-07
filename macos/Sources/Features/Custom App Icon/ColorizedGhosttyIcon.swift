@@ -12,12 +12,8 @@ struct ColorizedGhosttyIcon {
 
     /// Make a custom colorized ghostty icon.
     func makeImage(in bundle: Bundle) -> NSImage? {
-        // All of our layers (not in order)
-        guard let screen = bundle.image(forResource: "CustomIconScreen") else { return nil }
-        guard let screenMask = bundle.image(forResource: "CustomIconScreenMask") else { return nil }
-        guard let ghost = bundle.image(forResource: "CustomIconGhost") else { return nil }
-        guard let crt = bundle.image(forResource: "CustomIconCRT") else { return nil }
-        guard let gloss = bundle.image(forResource: "CustomIconGloss") else { return nil }
+        guard let screenMask = bundle.image(forResource: "CustomIconScreenMask"),
+              let robot = bundle.image(forResource: "CustomIconGhost") else { return nil }
 
         let baseName = switch frame {
         case .aluminum: "CustomIconBaseAluminum"
@@ -27,30 +23,10 @@ struct ColorizedGhosttyIcon {
         }
         guard let base = bundle.image(forResource: baseName) else { return nil }
 
-        // Apply our color in various ways to our layers.
-        // NOTE: These functions are not built-in, they're implemented as an extension
-        // to NSImage in NSImage+Extension.swift.
-        guard let screenGradient = screenMask.gradient(colors: screenColors) else { return nil }
-        guard let tintedGhost = ghost.tint(color: ghostColor) else { return nil }
+        guard let screen = screenMask.gradient(colors: screenColors),
+              let tintedRobot = robot.tint(color: ghostColor) else { return nil }
 
-        // Combine our layers using the proper blending modes
-        return.combine(images: [
-            base,
-            screen,
-            screenGradient,
-            ghost,
-            tintedGhost,
-            crt,
-            gloss,
-        ], blendingModes: [
-            .normal,
-            .normal,
-            .color,
-            .normal,
-            .color,
-            .overlay,
-            .normal,
-        ])
+        return .combine(images: [base, screen, tintedRobot], blendingModes: [.normal, .normal, .normal])
     }
 }
 
