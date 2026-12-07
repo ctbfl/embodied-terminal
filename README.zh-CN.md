@@ -10,7 +10,7 @@
 
 基于 [Ghostty](https://github.com/ghostty-org/ghostty) 的 macOS 原生终端，面向机器人和具身智能研究。
 
-[功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
+**[下载 Apple Silicon 版](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="复制远程路径后，运行录像在光标旁打开；放大图片可查看插入失败的细节"></a>
 
@@ -59,20 +59,9 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases) 获取 Apple Silicon 安装包。源码构建已用 Zig 0.17.1、Xcode 27.0 和 Nushell 0.117.0 验证。
-
-1. 在仓库根目录运行以下命令，构建并打开应用。
-
-   ```sh
-   zig build -Demit-macos-app=false -Doptimize=ReleaseFast
-   macos/build.nu --configuration ReleaseLocal
-   open "macos/build/ReleaseLocal/Embodied Terminal.app"
-   ```
-
+1. 从 [最新 Release](https://github.com/ctbfl/embodied-terminal/releases/latest) 下载 Apple Silicon 版 `.dmg`，打开后将 **Embodied Terminal** 拖入**应用程序**。
 2. 打开 **Settings → Media Preview**，启用 **Automatically preview copied media paths（自动预览复制的媒体路径）**。
 3. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
-
-全新安装的 Xcode 还需要 Metal Toolchain。如果 `xcrun --sdk macosx metal --version` 提示缺少组件，请运行 `xcodebuild -downloadComponent MetalToolchain`。
 
 主题、字体和快捷键沿用 Ghostty 的配置选项。详见 [Ghostty 文档](https://ghostty.org/docs)。
 
@@ -100,6 +89,16 @@ Mac 必须能免密 SSH 登录网关，网关也必须能免密 SSH 登录目标
 最终目标必须提供 SFTP。如果是在远程 shell 里又执行了一次 `ssh`，请先开一个直接连接到最终目标的窗格，再传输文件。脚本决定的连接目标无法用于自动传输。对于可读取远程 shell 当前目录的 Linux 服务器，上传窗口会自动填入该目录。
 
 ## 开发
+
+源码构建已用 Zig 0.17.1、Xcode 27.0 和 Nushell 0.117.0 验证。在仓库根目录运行以下命令，构建并打开应用。
+
+```sh
+zig build -Demit-macos-app=false -Doptimize=ReleaseFast
+macos/build.nu --configuration ReleaseLocal
+open "macos/build/ReleaseLocal/Embodied Terminal.app"
+```
+
+全新安装的 Xcode 还需要 Metal Toolchain。如果 `xcrun --sdk macosx metal --version` 提示缺少组件，请运行 `xcodebuild -downloadComponent MetalToolchain`。
 
 运行 `macos/build.nu --action test` 执行 macOS 单元测试。
 

@@ -10,7 +10,7 @@
 
 A native macOS terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
 
-[Features](#features) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [SSH setup](#ssh-setup) &nbsp;&nbsp; [Full demo video](docs/media/demo.mp4)
+**[Download for Apple Silicon](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [SSH setup](#ssh-setup) &nbsp;&nbsp; [Full demo video](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="Copying a remote path opens the rollout video beside the cursor, and an expanded image is zoomed in on the failed insertion"></a>
 
@@ -59,21 +59,9 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 
 ## Get started
 
-Get the Apple Silicon installer from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases). Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.
-
-1. Build and open the app from the repository root:
-
-   ```sh
-   zig build -Demit-macos-app=false -Doptimize=ReleaseFast
-   macos/build.nu --configuration ReleaseLocal
-   open "macos/build/ReleaseLocal/Embodied Terminal.app"
-   ```
-
+1. Download the Apple Silicon `.dmg` from the [latest release](https://github.com/ctbfl/embodied-terminal/releases/latest). Open it and drag **Embodied Terminal** into **Applications**.
 2. Open **Settings → Media Preview** and turn on **Automatically preview copied media paths**.
-
 3. Connect with `ssh your-host` as usual, then copy the absolute path of a video or image.
-
-A fresh Xcode installation also needs the Metal Toolchain. If `xcrun --sdk macosx metal --version` reports that it is missing, run `xcodebuild -downloadComponent MetalToolchain`.
 
 Themes, fonts and key bindings use Ghostty's configuration options, which are covered in the [Ghostty documentation](https://ghostty.org/docs).
 
@@ -101,6 +89,16 @@ Your Mac must reach the gateway over SSH without a password, and the gateway mus
 The final host must offer SFTP. If you type `ssh` inside a remote shell, open a new pane to that host before you transfer files. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
+
+Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0. Run these commands from the repository root to build and open the app.
+
+```sh
+zig build -Demit-macos-app=false -Doptimize=ReleaseFast
+macos/build.nu --configuration ReleaseLocal
+open "macos/build/ReleaseLocal/Embodied Terminal.app"
+```
+
+A fresh Xcode installation also needs the Metal Toolchain. If `xcrun --sdk macosx metal --version` reports that it is missing, run `xcodebuild -downloadComponent MetalToolchain`.
 
 Run the macOS unit tests with `macos/build.nu --action test`.
 
