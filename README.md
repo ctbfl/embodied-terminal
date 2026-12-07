@@ -60,8 +60,9 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 ## Get started
 
 1. Download the Apple Silicon `.dmg` from the [latest release](https://github.com/ctbfl/embodied-terminal/releases/latest). Open it and drag **Embodied Terminal** into **Applications**.
-2. Open **Settings → Media Preview** and turn on **Automatically preview copied media paths**.
-3. Connect with `ssh your-host` as usual, then copy the absolute path of a video or image.
+2. Connect with `ssh your-host` as usual, then copy the absolute path of a video or image.
+
+Copied paths are previewed automatically. You can change this under **Settings → Media Preview**.
 
 Themes, fonts and key bindings use Ghostty's configuration options, which are covered in the [Ghostty documentation](https://ghostty.org/docs).
 

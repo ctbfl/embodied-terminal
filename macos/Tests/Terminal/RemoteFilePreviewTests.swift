@@ -30,6 +30,18 @@ struct RemoteFilePreviewTests {
         #expect(!MediaFilePreview.isMissingFile(CocoaError(.fileReadNoPermission)))
     }
 
+    @MainActor @Test func automaticPreviewDefaultsToEnabledAndRemembersOptOut() throws {
+        let suite = "media-preview-settings-test-\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let settings = RemotePreviewSettings(preferences: preferences)
+        #expect(settings.automaticPreview)
+
+        settings.automaticPreview = false
+        #expect(!RemotePreviewSettings(preferences: preferences).automaticPreview)
+    }
+
     @MainActor @Test func aFinderFileTakesPrecedenceOverClipboardText() {
         let pasteboard = NSPasteboard(name: .init("media-preview-test-\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }

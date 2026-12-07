@@ -60,8 +60,9 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 ## 快速开始
 
 1. 从 [最新 Release](https://github.com/ctbfl/embodied-terminal/releases/latest) 下载 Apple Silicon 版 `.dmg`，打开后将 **Embodied Terminal** 拖入**应用程序**。
-2. 打开 **Settings → Media Preview**，启用 **Automatically preview copied media paths（自动预览复制的媒体路径）**。
-3. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
+2. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
+
+复制路径后会自动打开预览。这项功能可在 **Settings → Media Preview** 中调整。
 
 主题、字体和快捷键沿用 Ghostty 的配置选项。详见 [Ghostty 文档](https://ghostty.org/docs)。
 

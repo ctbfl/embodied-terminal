@@ -16,7 +16,8 @@ final class RemotePreviewSettings: ObservableObject {
 
     init(preferences: UserDefaults = .ghostty) {
         self.preferences = preferences
-        automaticPreview = preferences.bool(forKey: Self.automaticPreviewKey)
+        automaticPreview = preferences.object(forKey: Self.automaticPreviewKey) == nil ||
+            preferences.bool(forKey: Self.automaticPreviewKey)
         defaultHost = preferences.string(forKey: Self.defaultHostKey).flatMap(SSHDestination.validated)
     }
 
