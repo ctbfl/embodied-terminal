@@ -28,7 +28,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     private enum LocalPreviewContents: Sendable {
         case media(FilePreviewRenderer)
         case markdown(MarkdownPreviewDocument)
-        case text(String)
+        case text(String, code: (language: String, lineStarts: [Int])?)
     }
 
     private enum PreparedClipboardFile: Sendable {
@@ -345,18 +345,17 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         switch contents {
         case .markdown(let document):
             return MarkdownPreviewView.make(document: document)
-        case .text(let text):
-            let scroll = NSTextView.scrollableTextView()
-            guard let view = scroll.documentView as? NSTextView else { return nil }
-            scroll.drawsBackground = true
-            scroll.backgroundColor = .textBackgroundColor
-            view.isEditable = false
+        case let .text(text, code):
+            let scroll = PreviewTextScrollView(textInset: CGSize(width: 12, height: 10))
+            let view = scroll.textView
             view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             view.textColor = .textColor
-            view.backgroundColor = .textBackgroundColor
-            view.textContainerInset = NSSize(width: 12, height: 10)
             view.string = text
-            return scroll
+            guard let code else { return scroll }
+            if text.utf8.count <= CodeSyntaxHighlighter.blockByteLimit {
+                scroll.highlight([.init(source: text, language: code.language, location: 0)])
+            }
+            return CodePreviewView(scrollView: scroll, lineStarts: code.lineStarts)
         case .media(let renderer):
             if renderer == .image {
                 guard let image = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(image) > 0 else { return nil }
@@ -410,7 +409,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
 
     private func present(_ file: URL, renderer: FilePreviewRenderer) {
         guard let panel else { return }
-        if renderer == .markdown || renderer == .text {
+        if renderer.readsText {
             presentTextFile(file, renderer: renderer, in: panel)
             return
         }
@@ -459,7 +458,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     private nonisolated static func readContents(_ file: URL, renderer: FilePreviewRenderer) throws -> LocalPreviewContents {
-        guard renderer == .text || renderer == .markdown, let limit = renderer.byteLimit else { return .media(renderer) }
+        guard renderer.readsText, let limit = renderer.byteLimit else { return .media(renderer) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: limit + 1) ?? Data()
@@ -468,7 +467,11 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
         try Task.checkCancellation()
-        return renderer == .markdown ? .markdown(try MarkdownPreviewDocument(source: source)) : .text(source)
+        if renderer == .markdown { return .markdown(try MarkdownPreviewDocument(source: source)) }
+        if renderer == .code, let language = FilePreviewRules.codeLanguage(forPath: file.path) {
+            return .text(source, code: (language, CodePreviewLineNumbers.lineStarts(in: source)))
+        }
+        return .text(source, code: nil)
     }
 
     private func makePanel() -> MediaPreviewPanel {

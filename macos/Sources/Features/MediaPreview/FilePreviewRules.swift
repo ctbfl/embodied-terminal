@@ -2,12 +2,15 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum FilePreviewRenderer: String, Hashable, Sendable {
-    case hidden, text, markdown, image, video, audio, pdf
+    case hidden, text, code, markdown, image, video, audio, pdf
+
+    var readsText: Bool { self == .text || self == .code || self == .markdown }
 
     var title: String {
         switch self {
         case .hidden: "Do Not Preview"
         case .text: "Plain Text"
+        case .code: "Code Preview"
         case .markdown: "Rendered Markdown"
         case .image, .video, .audio: "Multimedia Preview"
         case .pdf: "Document Preview"
@@ -17,7 +20,7 @@ enum FilePreviewRenderer: String, Hashable, Sendable {
     var byteLimit: Int? {
         switch self {
         case .hidden: 0
-        case .text: 1024 * 1024
+        case .text, .code: 1024 * 1024
         case .markdown: 4 * 1024 * 1024
         case .image, .audio, .pdf: 100 * 1024 * 1024
         case .video: nil
@@ -32,6 +35,53 @@ struct FilePreviewRules: Equatable, Sendable {
         let renderers: [FilePreviewRenderer]
     }
 
+    private static let codeLanguages: [String: String] = {
+        let groups: [(String, [String])] = [
+            ("bash", ["sh", "bash", "zsh"]),
+            ("c", ["c", "h"]),
+            ("cpp", ["cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx"]),
+            ("python", ["py", "pyw"]),
+            ("applescript", ["applescript"]),
+            ("awk", ["awk"]),
+            ("clojure", ["clj", "cljs"]),
+            ("csharp", ["cs"]),
+            ("css", ["css"]),
+            ("dart", ["dart"]),
+            ("diff", ["diff", "patch"]),
+            ("elixir", ["ex", "exs"]),
+            ("erlang", ["erl"]),
+            ("fortran", ["f", "f90"]),
+            ("go", ["go"]),
+            ("graphql", ["graphql", "gql"]),
+            ("haskell", ["hs"]),
+            ("ini", ["ini", "toml"]),
+            ("java", ["java"]),
+            ("javascript", ["js", "mjs", "cjs", "jsx"]),
+            ("json", ["json", "jsonc"]),
+            ("julia", ["jl"]),
+            ("kotlin", ["kt", "kts"]),
+            ("latex", ["tex", "sty"]),
+            ("less", ["less"]),
+            ("lua", ["lua"]),
+            ("nix", ["nix"]),
+            ("objectivec", ["mm"]),
+            ("ocaml", ["ml", "mli"]),
+            ("perl", ["pl", "pm"]),
+            ("php", ["php"]),
+            ("protobuf", ["proto"]),
+            ("r", ["r"]),
+            ("ruby", ["rb"]),
+            ("rust", ["rs"]),
+            ("scala", ["scala", "sbt"]),
+            ("scss", ["scss"]),
+            ("sql", ["sql"]),
+            ("swift", ["swift"]),
+            ("typescript", ["ts", "tsx", "mts", "cts"]),
+            ("xml", ["xml", "html", "htm", "xhtml"]),
+            ("yaml", ["yaml", "yml"]),
+        ]
+        return Dictionary(uniqueKeysWithValues: groups.flatMap { language, extensions in extensions.map { ($0, language) } })
+    }()
     private static let builtInFormats: [String: Format] = {
         let groups: [(Format, [String])] = [
             (.init(defaultRenderer: .image, renderers: [.hidden, .image]), ["png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp"]),
@@ -40,11 +90,14 @@ struct FilePreviewRules: Equatable, Sendable {
             (.init(defaultRenderer: .pdf, renderers: [.hidden, .pdf]), ["pdf"]),
             (.init(defaultRenderer: .markdown, renderers: [.text, .markdown]), ["md", "markdown"]),
             (.init(defaultRenderer: .text, renderers: [.hidden, .text]), [
-                "c", "conf", "cpp", "css", "csv", "go", "h", "html", "js", "json", "log", "mdx", "py", "rs", "sh", "sql",
-                "svelte", "swift", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml", "zig",
+                "conf", "csv", "log", "mdx", "svelte", "txt", "vue", "zig",
             ]),
         ]
-        return Dictionary(uniqueKeysWithValues: groups.flatMap { format, extensions in extensions.map { ($0, format) } })
+        var formats = Dictionary(uniqueKeysWithValues: groups.flatMap { format, extensions in extensions.map { ($0, format) } })
+        for ext in codeLanguages.keys {
+            formats[ext] = Format(defaultRenderer: .code, renderers: [.hidden, .text, .code])
+        }
+        return formats
     }()
     private static let textFilenames: Set<String> = ["readme", "makefile", "dockerfile", "license", "changelog", ".gitignore"]
 
@@ -81,6 +134,10 @@ struct FilePreviewRules: Equatable, Sendable {
         guard let ext = Self.normalizedExtension((filename as NSString).pathExtension) else { return nil }
         let renderer = renderer(for: ext)
         return renderer == .hidden && stored[ext] == nil ? nil : renderer
+    }
+
+    static func codeLanguage(forPath path: String) -> String? {
+        codeLanguages[(path as NSString).pathExtension.lowercased()]
     }
 
     mutating func addExtension(_ input: String) {

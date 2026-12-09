@@ -9,57 +9,99 @@ enum MarkdownPreviewView {
     }
     private typealias FormulaImage = (image: NSImage, descent: CGFloat)
 
+    private static let blockBackground = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return NSColor(srgbRed: dark ? 0.15 : 0.96, green: dark ? 0.17 : 0.97, blue: dark ? 0.20 : 0.98, alpha: 1)
+    }
+
     static func make(document: MarkdownPreviewDocument) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .textBackgroundColor
-        scroll.autohidesScrollers = true
-        guard let textView = scroll.documentView as? NSTextView else { return scroll }
-        textView.drawsBackground = true
-        textView.backgroundColor = .textBackgroundColor
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.textContainerInset = CGSize(width: 14, height: 10)
-        textView.textStorage?.setAttributedString(attributedText(for: document))
+        let scroll = PreviewTextScrollView(textInset: CGSize(width: 14, height: 10))
+        let layout = layout(document)
+        scroll.textView.textStorage?.setAttributedString(layout.text)
+        scroll.highlight(layout.highlights)
         return scroll
     }
 
     static func attributedText(for document: MarkdownPreviewDocument) -> NSAttributedString {
+        layout(document).text
+    }
+
+    private static func layout(_ document: MarkdownPreviewDocument) -> (text: NSAttributedString, highlights: [CodeSyntaxHighlighter.Block]) {
         let result = NSMutableAttributedString()
         var previousBlock: Int?
         var previousListItem: Int?
         var endsWithNewline = false
         var images: [FormulaImageKey: FormulaImage] = [:]
+        var table: MarkdownPreviewTable?
+        var highlights: [CodeSyntaxHighlighter.Block] = []
+        var highlightBudget = 128 * 1024
+
+        func appendTable() {
+            guard let finished = table else { return }
+            if result.length > 0 && !endsWithNewline {
+                result.append(NSAttributedString(string: "\n"))
+            }
+            finished.append(to: result, headerBackground: blockBackground)
+            table = nil
+            previousBlock = nil
+            endsWithNewline = true
+        }
 
         for run in document.text.runs {
             let text = String(document.text[run.range].characters)
             let components = run.presentationIntent?.components ?? []
             let block = components.first
-            let blockChanged = block?.identity != previousBlock
-            if result.length > 0, blockChanged {
-                if case let .tableCell(column) = block?.kind, column > 0 {
-                    result.append(NSAttributedString(string: "\t"))
-                } else if !endsWithNewline {
-                    result.append(NSAttributedString(string: "\n"))
+            let attributes = style(for: block?.kind, components: components, inline: run.inlinePresentationIntent, link: run.link)
+            if let position = MarkdownPreviewTable.Position(components) {
+                if table?.id != position.tableID {
+                    appendTable()
+                    table = MarkdownPreviewTable(position: position)
                 }
+                if let cell = table?.cell(at: position) {
+                    appendSegments(text, to: cell, document: document, attributes: attributes, images: &images)
+                }
+                continue
+            }
+
+            appendTable()
+            let blockChanged = block?.identity != previousBlock
+            if result.length > 0, blockChanged, !endsWithNewline {
+                result.append(NSAttributedString(string: "\n"))
             }
             previousBlock = block?.identity
 
-            let attributes = style(for: block?.kind, components: components, inline: run.inlinePresentationIntent, link: run.link)
             if blockChanged, let label = listLabel(for: components, previous: &previousListItem) {
                 result.append(NSAttributedString(string: label, attributes: attributes))
             }
-            for segment in document.segments(for: text) {
-                switch segment {
-                case .text(let content):
-                    result.append(NSAttributedString(string: String(content), attributes: attributes))
-                case .formula(let formula):
-                    result.append(attributedFormula(formula, style: attributes, images: &images))
+            if case let .codeBlock(languageHint) = block?.kind {
+                let bytes = text.utf8.count
+                if let language = languageHint?.split(whereSeparator: \.isWhitespace).first,
+                   bytes <= min(CodeSyntaxHighlighter.blockByteLimit, highlightBudget), highlights.count < 32 {
+                    highlights.append(.init(source: text, language: language.lowercased(), location: result.length))
+                    highlightBudget -= bytes
                 }
+                result.append(NSAttributedString(string: text, attributes: attributes))
+            } else {
+                appendSegments(text, to: result, document: document, attributes: attributes, images: &images)
             }
             endsWithNewline = text.hasSuffix("\n")
         }
-        return result
+        appendTable()
+        return (result, highlights)
+    }
+
+    private static func appendSegments(
+        _ text: String, to result: NSMutableAttributedString, document: MarkdownPreviewDocument,
+        attributes: [NSAttributedString.Key: Any], images: inout [FormulaImageKey: FormulaImage]
+    ) {
+        for segment in document.segments(for: text) {
+            switch segment {
+            case .text(let content):
+                result.append(NSAttributedString(string: String(content), attributes: attributes))
+            case .formula(let formula):
+                result.append(attributedFormula(formula, style: attributes, images: &images))
+            }
+        }
     }
 
     private static func attributedFormula(
@@ -118,11 +160,17 @@ enum MarkdownPreviewView {
             paragraph.paragraphSpacingBefore = 9
         case .codeBlock:
             font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            paragraph.headIndent = 8
-            paragraph.firstLineHeadIndent = 8
+            let background = NSTextBlock()
+            background.backgroundColor = blockBackground
+            background.setContentWidth(100, type: .percentage)
+            background.setWidth(8, type: .absolute, for: .padding)
+            background.setWidth(4, type: .absolute, for: .margin)
+            paragraph.textBlocks = [background]
+            paragraph.defaultTabInterval = 4 * (" " as NSString).size(withAttributes: [.font: font]).width
+            paragraph.paragraphSpacing = 0
+            paragraph.lineBreakMode = .byCharWrapping
         case .tableCell:
-            font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            paragraph.defaultTabInterval = 125
+            font = .systemFont(ofSize: 13)
         default:
             break
         }
@@ -136,7 +184,7 @@ enum MarkdownPreviewView {
                 paragraph.firstLineHeadIndent += 8
                 paragraph.paragraphSpacing = 3
             case .tableHeaderRow:
-                font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
+                font = .systemFont(ofSize: 13, weight: .semibold)
             default:
                 break
             }

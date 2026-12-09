@@ -137,6 +137,86 @@ struct MarkdownPreviewTests {
         #expect(Set(document.formulas.values.map(\.latex)) == [#"a_i+\{x\}+*z*"#, #"\text{\$5}"#, "b_i"])
     }
 
+    @MainActor @Test func tableKeepsEmptyCellsAndUsesTheDeclaredAlignment() throws {
+        let source = """
+        Before
+
+        | Name | Window | Score |
+        | :--- | :---: | ---: |
+        | **First** test | | $x^2$ |
+        ||||
+        | Second | center | 7 |
+
+        After
+        """
+        let document = try MarkdownPreviewDocument(source: source)
+        let text = MarkdownPreviewView.attributedText(for: document)
+        var cells: [(NSTextTableBlock, NSParagraphStyle, String)] = []
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let paragraph = value as? NSParagraphStyle, let block = paragraph.textBlocks.first as? NSTextTableBlock else { return }
+            cells.append((block, paragraph, (text.string as NSString).substring(with: range)))
+        }
+        #expect(cells.count == 12)
+        #expect(cells.first?.0.table.numberOfColumns == 3)
+        #expect(cells.first { $0.0.startingRow == 1 && $0.0.startingColumn == 1 }?.2 == "\n")
+        #expect(cells.first { $0.0.startingRow == 3 && $0.0.startingColumn == 1 }?.1.alignment == .center)
+        #expect(cells.last?.1.alignment == .right)
+        #expect(text.string.hasSuffix("\nAfter"))
+    }
+
+    @MainActor @Test func fencedCodeKeepsIndentationAndBlankLinesInItsOwnBlock() throws {
+        let code = "def f(x):\n    # Keep this blank line\n\n    return x + 1\n"
+        let source = "Before\n\n~~~python\n\(code)~~~\n\nAfter"
+        let document = try MarkdownPreviewDocument(source: source)
+        let text = MarkdownPreviewView.attributedText(for: document)
+        #expect(text.string == "Before\n\(code)After")
+        let position = (text.string as NSString).range(of: "def").location
+        let paragraph = try #require(text.attribute(.paragraphStyle, at: position, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(paragraph.textBlocks.first?.backgroundColor != nil)
+
+        let storage = NSTextStorage(attributedString: text)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 380, height: 600))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        layout.ensureLayout(for: container)
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: position, length: 3), actualCharacterRange: nil)
+        let first = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let last = layout.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+        #expect(first.minY == last.minY)
+    }
+
+    @MainActor @Test func largeTablesKeepTheirTextWithoutBuildingThousandsOfNativeCells() throws {
+        let columns = 16
+        let headers = "| " + (0..<columns).map { "Field \($0)" }.joined(separator: " | ") + " |"
+        let separator = String(repeating: "| --- ", count: columns) + "|"
+        let row = String(repeating: "| value ", count: columns) + "|"
+        let source = headers + "\n" + separator + "\n" + String(repeating: row + "\n", count: 260)
+        let document = try MarkdownPreviewDocument(source: source)
+        let text = MarkdownPreviewView.attributedText(for: document)
+        #expect(text.string.contains("Field 0\tField 1"))
+        let paragraph = try #require(text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(paragraph.textBlocks.isEmpty)
+    }
+
+    @MainActor @Test func syntaxHighlightUsesExplicitLanguagesAndAdaptsColors() async throws {
+        let source = "def f(x):\n    return \"hello\"\n"
+        let tints = await CodeSyntaxHighlighter.tints(for: source, language: "python")
+        let light = try #require(NSAppearance(named: .aqua))
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        let keyword = (source as NSString).range(of: "return").location
+        let token = try #require(tints.first { NSLocationInRange(keyword, $0.range) })
+        var day: NSColor?
+        var night: NSColor?
+        light.performAsCurrentDrawingAppearance { day = token.color.usingColorSpace(.sRGB) }
+        dark.performAsCurrentDrawingAppearance { night = token.color.usingColorSpace(.sRGB) }
+        #expect(day != nil && night != nil && day != night)
+        #expect(tints.count > 1)
+
+        let unknown = await CodeSyntaxHighlighter.tints(for: source, language: "unrecognized-language")
+        #expect(unknown.isEmpty)
+    }
+
     @MainActor @Test func leavesCurrencyEscapedDollarsCodeAndLinkDestinationsAsText() throws {
         let source = #"""
         Prices $20 and $30. Escaped \$literal\$. Code `$inline_code$`. Math $x^2$.

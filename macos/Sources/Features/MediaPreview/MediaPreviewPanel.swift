@@ -81,6 +81,7 @@ final class MediaPreviewPanel: NSPanel {
         header.spacing = 6
         header.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
+        body.clipsToBounds = true
         card.addSubview(header)
         card.addSubview(body)
         NSLayoutConstraint.activate([
@@ -197,6 +198,7 @@ final class MediaPreviewPanel: NSPanel {
         expandButton.isEnabled = media != nil
         downloadButton.isHidden = !expanded || (mediaFile == nil && remoteCopy == nil)
         clickSurface.isHidden = expanded || media == nil
+        (media as? CodePreviewView)?.setExpanded(expanded)
         (media as? AVPlayerView)?.controlsStyle = expanded ? .floating : .none
     }
 
