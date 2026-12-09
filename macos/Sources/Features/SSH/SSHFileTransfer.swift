@@ -8,16 +8,12 @@ final class SSHFileTransfer: @unchecked Sendable {
         let relayTarget: String?
     }
 
-    enum Source: Sendable {
-        case pane(alias: String, route: Route, shellPID: UInt32)
-        case defaultHost(String)
+    struct Source: Sendable {
+        let alias: String
+        let route: Route
+        let shellPID: UInt32
 
-        var displayName: String {
-            switch self {
-            case let .pane(alias, route, _): route.relayTarget ?? alias
-            case let .defaultHost(host): host
-            }
-        }
+        var displayName: String { route.relayTarget ?? alias }
     }
 
     private let source: Source
@@ -59,8 +55,8 @@ final class SSHFileTransfer: @unchecked Sendable {
                         self.client = try self.connect()
                     }
                     guard let client = self.client else { throw SFTPClient.Failure.connection }
-                    if verifyForeground, case let .pane(_, _, pid) = self.source {
-                        try client.checkForegroundShell(pid: pid)
+                    if verifyForeground {
+                        try client.checkForegroundShell(pid: self.source.shellPID)
                     }
                     continuation.resume(returning: try operation(client))
                 } catch {
@@ -71,7 +67,6 @@ final class SSHFileTransfer: @unchecked Sendable {
     }
 
     private func connect() throws -> SFTPClient {
-        if case let .defaultHost(host) = source { try verifyDefaultHost(host) }
         let input = Pipe()
         let output = Pipe()
         let diagnostics = Pipe()
@@ -96,47 +91,22 @@ final class SSHFileTransfer: @unchecked Sendable {
         }
     }
 
-    private func verifyDefaultHost(_ host: String) throws {
-        let config = Process()
-        let output = Pipe()
-        config.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        config.arguments = ["-G", "--", host]
-        config.standardInput = FileHandle.nullDevice
-        config.standardOutput = output
-        config.standardError = FileHandle.nullDevice
-        try config.run()
-        let resolved = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-        config.waitUntilExit()
-        guard config.terminationStatus == 0, let resolved, Self.isDirectFileTarget(resolved) else {
-            throw SFTPClient.Failure.unconfirmedDestination
-        }
-    }
-
-    static func isDirectFileTarget(_ config: String) -> Bool {
-        config.split(whereSeparator: \.isNewline).allSatisfy {
-            (!$0.hasPrefix("remotecommand ") || $0 == "remotecommand none") &&
-                $0 != "sessiontype none" && $0 != "sessiontype subsystem"
-        }
-    }
-
     static func arguments(for source: Source) -> [String] {
         let options = [
             "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ClearAllForwardings=yes",
             "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
         ]
-        guard case let .pane(destination, route, _) = source else {
-            return options + ["-S", "none", "-s", "--", source.displayName, "sftp"]
-        }
+        let route = source.route
         // Prevent OpenSSH's normal fallback to a new connection if a socket
         // disappears. The path and PID would belong to the previous backend.
         let reuse = ["-F", "/dev/null", "-S", route.socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false"]
         if let target = route.relayTarget {
             // Both the socket and host are validated local registration data.
             let inner = ["exec", "ssh"] + options + reuse + ["-s", "--", target, "sftp"]
-            return options + reuse + ["--", destination, inner.joined(separator: " ")]
+            return options + reuse + ["--", source.alias, inner.joined(separator: " ")]
         }
-        return options + reuse + ["-s", "--", destination, "sftp"]
+        return options + reuse + ["-s", "--", source.alias, "sftp"]
     }
 }
 
@@ -281,14 +251,13 @@ final class SFTPClient {
         return try openReadableFile(path)
     }
 
-    func openClipboardPreviewFile(_ selection: String, shellPID: UInt32?, lastShellDirectory: String?)
+    func openClipboardPreviewFile(_ selection: String, shellPID: UInt32, lastShellDirectory: String?)
         throws -> (path: String, file: ReadableFile) {
-        if let shellPID { try requireForegroundShell(pid: shellPID) }
+        try requireForegroundShell(pid: shellPID)
         let joined: String
         if selection.hasPrefix("/") {
             joined = selection
         } else {
-            guard let shellPID else { throw Failure.unconfirmedDestination }
             if selection.hasPrefix("~/") {
                 joined = try realPath(".") + "/" + selection.dropFirst(2)
             } else {

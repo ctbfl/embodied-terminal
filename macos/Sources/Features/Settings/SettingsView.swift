@@ -6,13 +6,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var remotePreview: RemotePreviewSettings
-    @State private var hostDraft = ""
     @State private var extensionDraft = ""
-
-    private var hostCandidate: String { hostDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var hostIsValid: Bool {
-        hostCandidate.isEmpty || SSHDestination.validated(hostCandidate) != nil
-    }
 
     private var extensionCandidate: String? { FilePreviewRules.normalizedExtension(extensionDraft) }
     private var canAddExtension: Bool {
@@ -28,34 +22,29 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("Media Preview") {
+        VStack(alignment: .leading, spacing: 16) {
+            mediaSettings
+            fileTypeSettings
+        }
+        .padding(20)
+        .frame(width: 540, height: 580)
+    }
+
+    private var mediaSettings: some View {
+        GroupBox("Media Preview") {
+            VStack(alignment: .leading, spacing: 10) {
                 Toggle("Automatically preview copied file paths", isOn: $remotePreview.automaticPreview)
                 Text("Preview copied local files and paths from the current terminal pane.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                LabeledContent("Default SSH server") {
-                    HStack {
-                        TextField("Default SSH server", text: $hostDraft, prompt: Text("SSH alias or user@host"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit(saveHost)
-                        Button("Save", action: saveHost)
-                            .disabled(!hostIsValid || hostCandidate == (remotePreview.defaultHost ?? ""))
-                    }
-                }
-                if hostIsValid {
-                    Text("Used for missing absolute paths when no SSH pane is active.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Enter an SSH alias, hostname, IPv4 address, or user@host.")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
             }
-            Section("File Types") {
+            .padding(6)
+        }
+    }
+
+    private var fileTypeSettings: some View {
+        GroupBox("File Types") {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     TextField("Find or add an extension", text: $extensionDraft, prompt: Text("Find or add an extension, e.g. .py"))
                         .labelsHidden()
@@ -80,19 +69,10 @@ struct SettingsView: View {
                         .labelsHidden()
                     }
                 }
-                .frame(height: 230)
+                .frame(maxHeight: .infinity)
             }
+            .padding(6)
         }
-        .formStyle(.grouped)
-        .padding()
-        .frame(width: 540, height: 580)
-        .onAppear { hostDraft = remotePreview.defaultHost ?? "" }
-    }
-
-    private func saveHost() {
-        guard hostIsValid else { return }
-        remotePreview.saveDefaultHost(hostCandidate)
-        hostDraft = remotePreview.defaultHost ?? ""
     }
 
     private func addExtension() {

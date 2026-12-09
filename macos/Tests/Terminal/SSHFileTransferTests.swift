@@ -7,7 +7,7 @@ struct SSHFileTransferTests {
     @Test func aRelayedTransferPinsBothHopsToTheirControlSockets() throws {
         let socket = "/tmp/embodied-ssh-0123456789abcdef0123456789abcdef/s"
         let route = SSHFileTransfer.Route(socket: socket, relayTarget: "compute-node")
-        let arguments = SSHFileTransfer.arguments(for: .pane(alias: "lab-via-gateway", route: route, shellPID: 100))
+        let arguments = SSHFileTransfer.arguments(for: .init(alias: "lab-via-gateway", route: route, shellPID: 100))
         #expect(arguments.contains(socket))
         #expect(arguments.contains("ProxyCommand=false"))
         #expect(Array(arguments.suffix(3).prefix(2)) == ["--", "lab-via-gateway"])
@@ -15,14 +15,6 @@ struct SSHFileTransferTests {
         #expect(inner.contains("-S \(socket)"))
         #expect(inner.contains("ProxyCommand=false"))
         #expect(inner.hasSuffix("-s -- compute-node sftp"))
-    }
-
-    @Test func aConfiguredDefaultCannotClearAnUnconfirmedRemoteCommand() {
-        let arguments = SSHFileTransfer.arguments(for: .defaultHost("compute-node"))
-        #expect(!arguments.contains("RemoteCommand=none"))
-        #expect(SSHFileTransfer.isDirectFileTarget("proxyjump gateway.example.org\n"))
-        #expect(!SSHFileTransfer.isDirectFileTarget("remotecommand exec ssh compute-node\n"))
-        #expect(!SSHFileTransfer.isDirectFileTarget("sessiontype none\n"))
     }
 
     @Test func foregroundShellGroupSupportsParenthesesInProcessNames() {

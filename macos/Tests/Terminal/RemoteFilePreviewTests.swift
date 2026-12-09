@@ -25,11 +25,6 @@ struct RemoteFilePreviewTests {
         #expect(MediaFilePreview.localURL(from: "~/plot.png", workingDirectory: nil)?.lastPathComponent == "plot.png")
     }
 
-    @Test func permissionDenialIsNotTreatedAsAMissingLocalFile() {
-        #expect(MediaFilePreview.isMissingFile(CocoaError(.fileReadNoSuchFile)))
-        #expect(!MediaFilePreview.isMissingFile(CocoaError(.fileReadNoPermission)))
-    }
-
     @MainActor @Test func automaticPreviewDefaultsToEnabledAndRemembersOptOut() throws {
         let suite = "media-preview-settings-test-\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))

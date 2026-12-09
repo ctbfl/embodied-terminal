@@ -100,14 +100,14 @@ final class MediaPreviewPanel: NSPanel {
         updateControls()
     }
 
-    func begin(filename: String, destination: String, fallbackScreen: NSScreen?) {
+    func begin(filename: String, destination: String, fallbackScreen: NSScreen?, anchoredAt location: NSPoint? = nil) {
         filenameLabel.stringValue = filename
         filenameLabel.toolTip = filename
         hostLabel.stringValue = destination
         hostLabel.toolTip = destination
         expanded = false
         if isKeyWindow { resignKey() }
-        anchor = NSEvent.mouseLocation
+        anchor = location ?? NSEvent.mouseLocation
         availableFrame = (NSScreen.screens.first { $0.frame.contains(anchor) } ?? fallbackScreen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         resizeForMode()

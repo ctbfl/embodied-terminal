@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 
 /// Connects the clipboard preference and the currently active terminal to media preview.
 @MainActor
@@ -42,16 +43,16 @@ final class MediaPreviewCoordinator {
             return
         }
         if let file = MediaFilePreview.explicitLocalURL(from: text, rules: rules) {
-            preview.showLocal(file, relativeTo: window, rules: rules)
+            preview.showLocal(file, relativeTo: window, failureMode: .silent, rules: rules)
             return
         }
 
         let surface = (window?.windowController as? BaseTerminalController)?.focusedSurface
-        let selection = MediaFilePreview.clipboardFilePath(from: text, rules: rules)
-        let revision = NSPasteboard.general.changeCount
+        guard let selection = MediaFilePreview.clipboardFilePath(from: text, rules: rules) else { return }
         if let pane = surface?.sshSession, pane.hasForegroundSession {
             guard let surface, let window, NSApp.isActive, NSApp.keyWindow === window,
-                  let target = pane.uploadTarget, let selection else { return }
+                  let target = pane.uploadTarget else { return }
+            let revision = NSPasteboard.general.changeCount
             preview.showClipboardFile(selection, source: target.source, lastShellDirectory: target.lastShellDirectory,
                                       relativeTo: window) { [weak surface, weak window] in
                 guard let surface, let window, NSApp.isActive, NSApp.keyWindow === window,
@@ -62,19 +63,42 @@ final class MediaPreviewCoordinator {
             return
         }
 
-        let defaultHost = settings.defaultHost
-        if let file = MediaFilePreview.localURL(from: text, workingDirectory: surface?.pwd, rules: rules),
-           preview.showLocal(file, relativeTo: window, allowMissing: defaultHost != nil && selection?.isAbsolute == true, rules: rules) {
-            return
+        let cwd: String? = if let surface, NSApp.isActive, NSApp.keyWindow === window,
+                              !selection.path.hasPrefix("/"), !selection.path.hasPrefix("~/") {
+            surface.pwd ?? Self.localShellDirectory(foregroundPID: surface.surfaceModel?.foregroundPID)
+        } else {
+            nil
         }
-        if let defaultHost, let selection, selection.isAbsolute {
-            preview.showClipboardFile(selection, source: .defaultHost(defaultHost), relativeTo: window) { [weak self, weak window] in
-                guard let self, self.settings.defaultHost == defaultHost,
-                      NSPasteboard.general.changeCount == revision else { return false }
-                return self.terminalWindow === window
-            }
+        if let file = MediaFilePreview.localURL(from: text, workingDirectory: cwd, rules: rules) {
+            preview.showLocal(file, relativeTo: window, failureMode: .silent, rules: rules)
         }
     }
+
+    nonisolated static func localShellDirectory(foregroundPID: Int?) -> String? {
+        guard let foregroundPID, let pid = pid_t(exactly: foregroundPID), pid > 1 else { return nil }
+
+        // Only fall back to the process directory at a shell prompt. An SSH
+        // client or a foreground app can have an unrelated local directory.
+        var nameBuffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        let name: String? = nameBuffer.withUnsafeMutableBufferPointer { buffer in
+            guard let start = buffer.baseAddress, proc_name(pid, start, UInt32(buffer.count)) > 0 else { return nil }
+            return String(validatingCString: start)
+        }
+        guard let name, Self.localShellNames.contains(name) else { return nil }
+
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { buffer in
+            guard let path = String(bytes: buffer.prefix(while: { $0 != 0 }), encoding: .utf8),
+                  path.hasPrefix("/") else { return nil }
+            return path
+        }
+    }
+
+    private nonisolated static let localShellNames: Set<String> = [
+        "ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "nu", "pwsh", "sh", "tcsh", "zsh",
+    ]
 
     private var terminalWindow: NSWindow? {
         let orderedWindows = NSApp.orderedWindows

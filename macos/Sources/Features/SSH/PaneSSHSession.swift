@@ -18,7 +18,7 @@ final class PaneSSHSession: ObservableObject {
         let shellPID: UInt32
         let route: SSHFileTransfer.Route
 
-        var source: SSHFileTransfer.Source { .pane(alias: destination, route: route, shellPID: shellPID) }
+        var source: SSHFileTransfer.Source { .init(alias: destination, route: route, shellPID: shellPID) }
     }
 
     let directory = FileManager.default.temporaryDirectory

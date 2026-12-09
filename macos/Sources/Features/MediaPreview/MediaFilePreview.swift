@@ -23,7 +23,6 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     struct ClipboardFilePath: Sendable {
         let path: String
         let renderer: FilePreviewRenderer
-        var isAbsolute: Bool { path.hasPrefix("/") }
     }
 
     private enum LocalPreviewContents: Sendable {
@@ -35,6 +34,10 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     private enum PreparedClipboardFile: Sendable {
         case video(String, SFTPClient.ReadableFile)
         case local(URL, URL, LocalPreviewContents)
+    }
+
+    enum LocalFailureMode {
+        case report, silent
     }
 
     nonisolated private static func pathText(from selection: String) -> String {
@@ -54,13 +57,19 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         path.utf8.count <= 4096 && path.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
-    nonisolated static func clipboardFilePath(from selection: String, rules: FilePreviewRules = .init()) -> ClipboardFilePath? {
+    nonisolated private static func copiedPath(from selection: String) -> String? {
         let path = pathText(from: selection)
         let hasUnsupportedHome = path.hasPrefix("~") && !path.hasPrefix("~/")
         let hasRemoteSpecifier = path.range(of: #"^[^/]+:/"#, options: .regularExpression) != nil
         guard !path.isEmpty, !path.hasSuffix("/"),
-              !hasRemoteSpecifier, !hasUnsupportedHome,
-              isValidPath(path), let renderer = rules.renderer(forPath: path), renderer != .hidden else { return nil }
+              !path.hasPrefix("file:"), !hasRemoteSpecifier, !hasUnsupportedHome,
+              isValidPath(path) else { return nil }
+        return path
+    }
+
+    nonisolated static func clipboardFilePath(from selection: String, rules: FilePreviewRules = .init()) -> ClipboardFilePath? {
+        guard let path = copiedPath(from: selection),
+              let renderer = rules.renderer(forPath: path), renderer != .hidden else { return nil }
         return ClipboardFilePath(path: path, renderer: renderer)
     }
 
@@ -79,25 +88,21 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     nonisolated static func localURL(from selection: String, workingDirectory: String?, rules: FilePreviewRules = .init()) -> URL? {
-        let path = pathText(from: selection)
-        if let file = explicitLocalURL(from: path, rules: rules) { return file }
-        guard isValidPath(path), rules.renderer(forPath: path) != nil else { return nil }
+        if let file = explicitLocalURL(from: selection, rules: rules) { return file }
+        guard let path = copiedPath(from: selection), rules.renderer(forPath: path) != nil else { return nil }
         if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
         if path.hasPrefix("~/") { return URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
-        if path.hasPrefix("./") || path.hasPrefix("../"),
-           let workingDirectory, workingDirectory.hasPrefix("/") {
-            return URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: workingDirectory, isDirectory: true))
-                .absoluteURL
-        }
-        return nil
+        guard let workingDirectory, workingDirectory.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: workingDirectory, isDirectory: true)).absoluteURL
     }
 
-    /// Returns false for a missing local file when a configured SSH fallback is available.
+    /// Returns false when the path cannot be previewed and the caller should continue.
     @discardableResult
     func showLocal(
         _ file: URL,
         relativeTo window: NSWindow?,
-        allowMissing: Bool = false,
+        failureMode: LocalFailureMode = .report,
+        anchoredAt anchor: NSPoint? = nil,
         rules: FilePreviewRules = .init()
     ) -> Bool {
         guard let renderer = Self.renderer(forLocalFile: file, rules: rules) else { return false }
@@ -105,20 +110,21 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         do {
             let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey])
             guard values.isRegularFile == true else {
-                beginLocalPreview(file, relativeTo: window)
-                fail("Choose a regular media file to preview.")
+                if failureMode == .silent { return false }
+                showLocalError(file, message: "Choose a regular media file to preview.",
+                               relativeTo: window, anchoredAt: anchor)
                 return true
             }
             let handle = try FileHandle(forReadingFrom: file)
             try handle.close()
         } catch {
-            if allowMissing, Self.isMissingFile(error) { return false }
-            beginLocalPreview(file, relativeTo: window)
-            fail("Could not open the local file. \(error.localizedDescription)")
+            if failureMode == .silent { return false }
+            showLocalError(file, message: "Could not open the local file. \(error.localizedDescription)",
+                           relativeTo: window, anchoredAt: anchor)
             return true
         }
 
-        beginLocalPreview(file, relativeTo: window)
+        beginLocalPreview(file, relativeTo: window, anchoredAt: anchor)
         present(file, renderer: renderer)
         return true
     }
@@ -143,22 +149,21 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
     }
 
-    private func beginLocalPreview(_ file: URL, relativeTo window: NSWindow?) {
-        let panel = makePanel()
-        resetTransfer()
-        panel.begin(filename: file.lastPathComponent, destination: "On This Mac", fallbackScreen: window?.screen)
+    func showLocalError(_ file: URL, message: String, relativeTo window: NSWindow?, anchoredAt anchor: NSPoint?) {
+        beginLocalPreview(file, relativeTo: window, anchoredAt: anchor)
+        fail(message)
     }
 
-    nonisolated static func isMissingFile(_ error: Error) -> Bool {
-        let error = error as NSError
-        if error.domain == NSPOSIXErrorDomain { return error.code == Int(ENOENT) }
-        return error.domain == NSCocoaErrorDomain &&
-            [CocoaError.fileNoSuchFile.rawValue, CocoaError.fileReadNoSuchFile.rawValue].contains(error.code)
+    private func beginLocalPreview(_ file: URL, relativeTo window: NSWindow?, anchoredAt anchor: NSPoint?) {
+        let panel = makePanel()
+        resetTransfer()
+        panel.begin(filename: file.lastPathComponent, destination: "On This Mac",
+                    fallbackScreen: window?.screen, anchoredAt: anchor)
     }
 
     func show(
         path: String, source: SSHFileTransfer.Source, renderer: FilePreviewRenderer,
-        relativeTo window: NSWindow?
+        relativeTo window: NSWindow?, anchoredAt anchor: NSPoint? = nil
     ) {
         guard renderer != .hidden else { return }
         let panel = makePanel()
@@ -166,7 +171,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         let filename = (path as NSString).lastPathComponent
         let destination = source.displayName
         panel.showMessage(renderer == .video ? "Opening video from \(destination)…" : "Downloading from \(destination)…")
-        panel.begin(filename: filename, destination: destination, fallbackScreen: window?.screen)
+        panel.begin(filename: filename, destination: destination, fallbackScreen: window?.screen, anchoredAt: anchor)
         guard let maxBytes = renderer.byteLimit else {
             openRemoteVideo(path, source: source, filename: filename, in: panel)
             return
@@ -286,8 +291,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         _ selection: ClipboardFilePath, source: SSHFileTransfer.Source, lastShellDirectory: String?,
         client: SFTPClient, checkCancellation: () throws -> Void
     ) throws -> PreparedClipboardFile {
-        let shellPID: UInt32? = if case let .pane(_, _, pid) = source { pid } else { nil }
-        let (path, handle) = try client.openClipboardPreviewFile(selection.path, shellPID: shellPID,
+        let (path, handle) = try client.openClipboardPreviewFile(selection.path, shellPID: source.shellPID,
                                                                lastShellDirectory: lastShellDirectory)
         if selection.renderer == .video { return .video(path, handle) }
         defer { try? client.close(handle) }
@@ -368,13 +372,6 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                 try client.copy(file, to: copy, checkCancellation: transfer.checkCancellation)
             }
         }
-    }
-
-    func showUnconfirmed(path: String, relativeTo window: NSWindow?) {
-        let panel = makePanel()
-        resetTransfer()
-        panel.showMessage("The final SSH destination could not be confirmed for this pane.")
-        panel.begin(filename: (path as NSString).lastPathComponent, destination: "SSH", fallbackScreen: window?.screen)
     }
 
     func windowWillClose(_ notification: Notification) {

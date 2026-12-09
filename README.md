@@ -68,7 +68,7 @@ Themes, fonts and key bindings use Ghostty's configuration options, which are co
 
 ## SSH setup
 
-Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the app cannot confirm the final host, it stops and tells you.
+Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the final host cannot be confirmed, previews are skipped and upload requests show an explanation.
 
 | Connection | Server key on your Mac | Jump host | What to do |
 | --- | --- | --- | --- |
