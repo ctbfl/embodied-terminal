@@ -33,7 +33,7 @@ final class MediaPreviewCoordinator {
             return
         }
         guard let text else { return }
-        if let latex = MathPreview.displayBody(from: text) {
+        if let latex = MathPreview.clipboardBody(from: text) {
             preview.showFormula(latex, relativeTo: window)
             return
         }

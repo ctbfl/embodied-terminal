@@ -34,6 +34,21 @@ struct MarkdownPreviewTests {
         #expect(MathPreview.displayBody(from: text) == nil)
     }
 
+    @Test(arguments: [
+        ("$$x^2$$", "x^2"),
+        ("$$\n\\frac{x}{2}\n$$", #"\frac{x}{2}"#),
+        (#"$\sqrt{\$4}$"#, #"\sqrt{\$4}"#),
+        (#"\[x+1\]"#, "x+1"),
+    ])
+    func acceptsCompleteClipboardFormulas(_ text: String, body: String) {
+        #expect(MathPreview.clipboardBody(from: text) == body)
+    }
+
+    @Test(arguments: ["$19.99", "$20 and $30", "$ x$", "$x $", "$a$ and $b$", "$$x$$ trailing", "$$x", "$$$x$$$", #"$$x\$$"#])
+    func leavesCurrencyAndMixedClipboardContentAlone(_ text: String) {
+        #expect(MathPreview.clipboardBody(from: text) == nil)
+    }
+
     @MainActor @Test func displaysMarkdownAndItsFormulaInTheSameTextView() throws {
         let source = "# Results\n\n**Observation**\n\n" + Self.boxedFormula + "\n\n- Next run"
         let document = try MarkdownPreviewDocument(source: source.replacingOccurrences(of: "\n", with: "\r\n"))
@@ -78,12 +93,86 @@ struct MarkdownPreviewTests {
         let source = "\(fence)latex\n\\[literal\\]\n\(fence)\n\n~~~\n\\[also literal\\]\n~~~\n\n" +
             "    \\[indented\\]\n\n\\[x^2\\]\n\n\\[unfinished"
         let document = try MarkdownPreviewDocument(source: source)
-        #expect(Set(document.formulas.values) == ["x^2"])
+        #expect(Set(document.formulas.values.map(\.latex)) == ["x^2"])
         let text = String(document.text.characters)
         #expect(text.contains(#"\[literal\]"#))
         #expect(text.contains(#"\[also literal\]"#))
         #expect(text.contains(#"\[indented\]"#))
         #expect(text.contains("unfinished"))
+    }
+
+    @Test func recognizesOneLineAndMultilineDollarBlocks() throws {
+        let source = "Before.\r\n$$x^2$$\r\n\r\n$$\r\n\\frac{x}{2}\r\n$$\r\n\r\nAfter."
+        let document = try MarkdownPreviewDocument(source: source)
+        #expect(Set(document.formulas.values.map(\.latex)) == ["x^2", #"\frac{x}{2}"#])
+        #expect(document.formulas.values.allSatisfy { !$0.inline })
+        let bad = try MarkdownPreviewDocument(source: "$$unfinished\n\n$$valid$$\n\n$$\n\ntext\n$$")
+        #expect(bad.formulas.values.map(\.latex) == ["valid"])
+        #expect(String(bad.text.characters).contains("$$unfinished"))
+    }
+
+    @MainActor @Test func keepsInlineFormulasOnTheSameLineAsText() throws {
+        let source = #"🧪 **Energy $E=mc^2$ and $\sqrt{3}$** were reported."#
+        let document = try MarkdownPreviewDocument(source: source)
+        #expect(Set(document.formulas.values.map(\.latex)) == ["E=mc^2", #"\sqrt{3}"#])
+        #expect(document.formulas.values.allSatisfy { $0.inline })
+        let text = MarkdownPreviewView.attributedText(for: document)
+        #expect(text.string == "🧪 Energy \u{FFFC} and \u{FFFC} were reported.")
+        let firstFormula = (text.string as NSString).range(of: "\u{FFFC}").location
+        let attachment = try #require(text.attribute(.attachment, at: firstFormula, effectiveRange: nil) as? NSTextAttachment)
+        #expect(attachment.image != nil)
+        let paragraph = try #require(text.attribute(.paragraphStyle, at: firstFormula, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(paragraph.alignment != .center)
+    }
+
+    @Test func preservesRawTexAcrossMarkdownRunsAndTableCells() throws {
+        let source = #"""
+        Before $a_i+\{x\}+*z*$ and $\text{\$5}$ after.
+
+        | Variable | Value |
+        | --- | --- |
+        | Test | $b_i$ |
+        """#
+        let document = try MarkdownPreviewDocument(source: source)
+        #expect(Set(document.formulas.values.map(\.latex)) == [#"a_i+\{x\}+*z*"#, #"\text{\$5}"#, "b_i"])
+    }
+
+    @MainActor @Test func leavesCurrencyEscapedDollarsCodeAndLinkDestinationsAsText() throws {
+        let source = #"""
+        Prices $20 and $30. Escaped \$literal\$. Code `$inline_code$`. Math $x^2$.
+        A [link](https://example.org/$path$/) and <https://example.org/$autolink$/>.
+
+            $indented$
+
+        > ```bash
+        > $quoted_code$
+        > ```
+
+        ~~~
+        $$fenced$$
+        ~~~
+
+        A code span ``starts
+        $$multiline_code$$
+        and ends``.
+        """#
+        let document = try MarkdownPreviewDocument(source: source)
+        #expect(document.formulas.values.map(\.latex) == ["x^2"])
+        let text = MarkdownPreviewView.attributedText(for: document)
+        #expect(text.string.contains("Prices $20 and $30. Escaped $literal$. Code $inline_code$."))
+        #expect(text.string.contains("$indented$"))
+        #expect(text.string.contains("$quoted_code$"))
+        #expect(text.string.contains("$$fenced$$"))
+        #expect(text.string.contains("$$multiline_code$$"))
+        let link = (text.string as NSString).range(of: "link").location
+        #expect(text.attribute(.link, at: link, effectiveRange: nil) as? URL == URL(string: "https://example.org/$path$/"))
+    }
+
+    @MainActor @Test func showsTheOriginalSourceForUnsupportedMath() throws {
+        let source = #"Before $\notacommand{x}$ after."#
+        let document = try MarkdownPreviewDocument(source: source)
+        #expect(document.formulas.count == 1)
+        #expect(MarkdownPreviewView.attributedText(for: document).string == source)
     }
 
     @Test func acceptsMarkdownPathsForLocalAndSSHPreview() {

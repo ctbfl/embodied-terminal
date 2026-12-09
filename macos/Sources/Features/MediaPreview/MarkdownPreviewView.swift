@@ -2,6 +2,13 @@ import AppKit
 
 @MainActor
 enum MarkdownPreviewView {
+    private struct FormulaImageKey: Hashable {
+        let latex: String
+        let fontSize: CGFloat
+        let inline: Bool
+    }
+    private typealias FormulaImage = (image: NSImage, descent: CGFloat)
+
     static func make(document: MarkdownPreviewDocument) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         scroll.drawsBackground = true
@@ -22,7 +29,7 @@ enum MarkdownPreviewView {
         var previousBlock: Int?
         var previousListItem: Int?
         var endsWithNewline = false
-        var images: [String: NSImage] = [:]
+        var images: [FormulaImageKey: FormulaImage] = [:]
 
         for run in document.text.runs {
             let text = String(document.text[run.range].characters)
@@ -38,34 +45,47 @@ enum MarkdownPreviewView {
             }
             previousBlock = block?.identity
 
-            if let latex = document.formulas[text] {
-                if let image = images[latex] ?? (try? MathPreview.image(for: latex, fontSize: 17)) {
-                    images[latex] = image
-                    let attachment = FormulaAttachment(data: nil, ofType: nil)
-                    attachment.image = image
-                    let formula = NSMutableAttributedString(attachment: attachment)
-                    let paragraph = NSMutableParagraphStyle()
-                    paragraph.alignment = .center
-                    paragraph.paragraphSpacing = 6
-                    formula.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: formula.length))
-                    result.append(formula)
-                } else {
-                    result.append(NSAttributedString(string: "\\[\n" + latex + "\n\\]",
-                        attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
-                                     .foregroundColor: NSColor.textColor]))
-                }
-                endsWithNewline = false
-                continue
-            }
-
             let attributes = style(for: block?.kind, components: components, inline: run.inlinePresentationIntent, link: run.link)
             if blockChanged, let label = listLabel(for: components, previous: &previousListItem) {
                 result.append(NSAttributedString(string: label, attributes: attributes))
             }
-            result.append(NSAttributedString(string: text, attributes: attributes))
+            for segment in document.segments(for: text) {
+                switch segment {
+                case .text(let content):
+                    result.append(NSAttributedString(string: String(content), attributes: attributes))
+                case .formula(let formula):
+                    result.append(attributedFormula(formula, style: attributes, images: &images))
+                }
+            }
             endsWithNewline = text.hasSuffix("\n")
         }
         return result
+    }
+
+    private static func attributedFormula(
+        _ formula: MarkdownPreviewDocument.Formula, style: [NSAttributedString.Key: Any], images: inout [FormulaImageKey: FormulaImage]
+    ) -> NSAttributedString {
+        let font = style[.font] as? NSFont ?? .systemFont(ofSize: 14)
+        let key = FormulaImageKey(latex: formula.latex, fontSize: formula.inline ? font.pointSize : 17, inline: formula.inline)
+        var attributes = style
+        if !formula.inline {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.paragraphSpacing = 6
+            attributes[.paragraphStyle] = paragraph
+        }
+
+        guard let render = images[key] ?? (try? MathPreview.renderAdaptive(key.latex, fontSize: key.fontSize, inline: key.inline)) else {
+            attributes[.font] = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+            return NSAttributedString(string: formula.source, attributes: attributes)
+        }
+        images[key] = render
+        let attachment = FormulaAttachment(data: nil, ofType: nil)
+        attachment.image = render.image
+        if formula.inline { attachment.verticalOffset = -render.descent }
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.addAttributes(attributes, range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     private static func listLabel(for components: [PresentationIntent.IntentType], previous: inout Int?) -> String? {
@@ -139,12 +159,14 @@ enum MarkdownPreviewView {
 }
 
 private final class FormulaAttachment: NSTextAttachment {
+    var verticalOffset: CGFloat = 0
+
     override func attachmentBounds(
         for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
         glyphPosition position: CGPoint, characterIndex charIndex: Int
     ) -> CGRect {
         guard let image, image.size.width > 0 else { return .zero }
         let scale = min(1, max(1, lineFrag.width) / image.size.width)
-        return CGRect(origin: .zero, size: CGSize(width: image.size.width * scale, height: image.size.height * scale))
+        return CGRect(x: 0, y: verticalOffset * scale, width: image.size.width * scale, height: image.size.height * scale)
     }
 }
