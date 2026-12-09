@@ -43,24 +43,32 @@ final class MediaPreviewCoordinator {
         }
 
         let surface = (window?.windowController as? BaseTerminalController)?.focusedSurface
-        let remotePath = MediaFilePreview.mediaPath(from: text)
+        let selection = MediaFilePreview.clipboardFilePath(from: text)
+        let revision = NSPasteboard.general.changeCount
         if let pane = surface?.sshSession, pane.hasForegroundSession {
-            guard let remotePath else { return }
-            if let target = pane.uploadTarget {
-                preview.show(path: remotePath, source: target.source, relativeTo: window)
-            } else {
-                preview.showUnconfirmed(path: remotePath, relativeTo: window)
+            guard let surface, let window, NSApp.isActive, NSApp.keyWindow === window,
+                  let target = pane.uploadTarget, let selection else { return }
+            preview.showClipboardFile(selection, source: target.source, lastShellDirectory: target.lastShellDirectory,
+                                      relativeTo: window) { [weak surface, weak window] in
+                guard let surface, let window, NSApp.isActive, NSApp.keyWindow === window,
+                      let controller = window.windowController as? BaseTerminalController,
+                      controller.focusedSurface === surface, NSPasteboard.general.changeCount == revision else { return false }
+                return surface.sshSession.uploadTarget?.sessionID == target.sessionID
             }
             return
         }
 
         let defaultHost = settings.defaultHost
         if let file = MediaFilePreview.localURL(from: text, workingDirectory: surface?.pwd),
-           preview.showLocal(file, relativeTo: window, allowMissing: defaultHost != nil && remotePath != nil) {
+           preview.showLocal(file, relativeTo: window, allowMissing: defaultHost != nil && selection?.isAbsolute == true) {
             return
         }
-        if let defaultHost, let remotePath {
-            preview.show(path: remotePath, source: .defaultHost(defaultHost), relativeTo: window)
+        if let defaultHost, let selection, selection.isAbsolute {
+            preview.showClipboardFile(selection, source: .defaultHost(defaultHost), relativeTo: window) { [weak self, weak window] in
+                guard let self, self.settings.defaultHost == defaultHost,
+                      NSPasteboard.general.changeCount == revision else { return false }
+                return self.terminalWindow === window
+            }
         }
     }
 

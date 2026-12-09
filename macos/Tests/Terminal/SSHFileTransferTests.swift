@@ -28,6 +28,8 @@ struct SSHFileTransferTests {
     @Test func foregroundShellGroupSupportsParenthesesInProcessNames() {
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (a shell (login)) S 2 10 10 1 24 0") == 24)
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (shell) S 2 10 10 0 -1 0") == nil)
+        let groups = SFTPClient.processGroups(from: "10 (a shell (login)) S 2 10 10 1 24 0")
+        #expect(groups?.shell == 10 && groups?.foreground == 24)
     }
 
     @Test func uploadsWithLiteralNamesAndKeepsBothFiles() throws {
@@ -102,6 +104,51 @@ struct SSHFileTransferTests {
         #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 20, currentOffset: 30, length: -1, toEnd: true) == 30..<100)
         #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 100, currentOffset: 100, length: 9, toEnd: false) == 100..<100)
         #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 101, currentOffset: 101, length: 9, toEnd: false) == nil)
+    }
+
+    @Test func clipboardPathsUseTheCurrentDirectoryAndValidateTheSameFilesAsAbsolutePaths() throws {
+        try withSFTPServer { client, root in
+            let first = root.appendingPathComponent("run A", isDirectory: true)
+            let second = root.appendingPathComponent("run B", isDirectory: true)
+            try FileManager.default.createDirectory(at: first, withIntermediateDirectories: false)
+            try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+            let filename = "results [final].txt"
+            let firstFile = first.appendingPathComponent(filename)
+            let secondFile = second.appendingPathComponent(filename)
+            try Data("A".utf8).write(to: firstFile)
+            try Data("B".utf8).write(to: secondFile)
+
+            // macOS's local SFTP server lacks Linux procfs. The two targets
+            // use the directories most recently reported by their shells.
+            let relativeA = try client.openClipboardPreviewFile(filename, shellPID: .max, lastShellDirectory: first.path)
+            defer { try? client.close(relativeA.file) }
+            let relativeB = try client.openClipboardPreviewFile("./" + filename, shellPID: .max, lastShellDirectory: second.path)
+            defer { try? client.close(relativeB.file) }
+            let absolute = try client.openClipboardPreviewFile(firstFile.path, shellPID: .max, lastShellDirectory: second.path)
+            defer { try? client.close(absolute.file) }
+            #expect(relativeA.path == absolute.path)
+            #expect(try client.readRange(relativeA.file, offset: 0, length: 1) == Data("A".utf8))
+            #expect(try client.readRange(relativeB.file, offset: 0, length: 1) == Data("B".utf8))
+            #expect(try client.readRange(absolute.file, offset: 0, length: 1) == Data("A".utf8))
+            let parent = try client.openClipboardPreviewFile("../run A/" + filename, shellPID: .max, lastShellDirectory: second.path)
+            defer { try? client.close(parent.file) }
+            #expect(parent.path == absolute.path)
+
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.openClipboardPreviewFile(filename, shellPID: .max, lastShellDirectory: nil)
+            }
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.openClipboardPreviewFile("missing.txt", shellPID: .max, lastShellDirectory: second.path)
+            }
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.openClipboardPreviewFile(second.appendingPathComponent("missing.txt").path,
+                                                    shellPID: .max, lastShellDirectory: first.path)
+            }
+            try FileManager.default.createDirectory(at: second.appendingPathComponent("folder.txt"), withIntermediateDirectories: false)
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.openClipboardPreviewFile("folder.txt", shellPID: .max, lastShellDirectory: second.path)
+            }
+        }
     }
 
     private func withSFTPServer(

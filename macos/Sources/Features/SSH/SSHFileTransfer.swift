@@ -274,6 +274,33 @@ final class SFTPClient {
         guard try reply.attributes().mode & 0o170000 == 0o040000 else { throw Failure.invalidPath }
     }
 
+    func openRegularFile(_ path: String) throws -> ReadableFile {
+        // Check before OPEN so a named pipe or device isn't opened as a video or document.
+        var reply = try pathRequest(.stat, path: path, expecting: .attributes)
+        guard try reply.attributes().mode & 0o170000 == 0o100000 else { throw Failure.invalidPath }
+        return try openReadableFile(path)
+    }
+
+    func openClipboardPreviewFile(_ selection: String, shellPID: UInt32?, lastShellDirectory: String?)
+        throws -> (path: String, file: ReadableFile) {
+        if let shellPID { try requireForegroundShell(pid: shellPID) }
+        let joined: String
+        if selection.hasPrefix("/") {
+            joined = selection
+        } else {
+            guard let shellPID else { throw Failure.unconfirmedDestination }
+            if selection.hasPrefix("~/") {
+                joined = try realPath(".") + "/" + selection.dropFirst(2)
+            } else {
+                joined = try previewShellDirectory(pid: shellPID, fallback: lastShellDirectory) + "/" + selection
+            }
+        }
+        guard joined.utf8.count <= 4096 else { throw Failure.invalidPath }
+        let path = try realPath(joined)
+        guard path.utf8.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil else { throw Failure.invalidPath }
+        return (path, try openRegularFile(path))
+    }
+
     private func openForReading(_ path: String) throws -> Data {
         var openRequest = Packet()
         openRequest.put(path)
@@ -396,12 +423,34 @@ final class SFTPClient {
     }
 
     static func foregroundProcessGroup(from stat: String) -> UInt32? {
+        processGroups(from: stat)?.foreground
+    }
+
+    static func processGroups(from stat: String) -> (shell: UInt32, foreground: UInt32)? {
         guard let nameEnd = stat.lastIndex(of: ")") else { return nil }
         // The process name may contain spaces or parentheses. After it the
-        // fields start at state (3), with tpgid in field 8.
+        // fields start at state (3), with pgrp in field 5 and tpgid in field 8.
         let fields = stat[stat.index(after: nameEnd)...].split(separator: " ")
-        guard fields.count > 5 else { return nil }
-        return UInt32(fields[5])
+        guard fields.count > 5, let group = UInt32(fields[2]), let foreground = UInt32(fields[5]) else { return nil }
+        return (group, foreground)
+    }
+
+    private func requireForegroundShell(pid: UInt32) throws {
+        if let stat = try processFile("/proc/\(pid)/stat") {
+            guard let groups = Self.processGroups(from: stat), groups.shell > 0, groups.shell == groups.foreground else {
+                throw Failure.unconfirmedDestination
+            }
+        }
+    }
+
+    private func previewShellDirectory(pid: UInt32, fallback: String?) throws -> String {
+        do {
+            return try shellDirectory(pid: pid)
+        } catch Failure.status(2, _), Failure.status(3, _), Failure.status(8, _) {
+            guard let fallback else { throw Failure.unconfirmedDestination }
+            try checkDirectory(fallback)
+            return fallback
+        }
     }
 
     func checkForegroundShell(pid: UInt32) throws {

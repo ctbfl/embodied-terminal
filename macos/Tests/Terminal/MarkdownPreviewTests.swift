@@ -176,7 +176,7 @@ struct MarkdownPreviewTests {
     }
 
     @Test func acceptsMarkdownPathsForLocalAndSSHPreview() {
-        #expect(MediaFilePreview.mediaPath(from: "/tmp/Experiment Log.md") == "/tmp/Experiment Log.md")
+        #expect(MediaFilePreview.clipboardFilePath(from: "/tmp/Experiment Log.md")?.path == "/tmp/Experiment Log.md")
         #expect(MediaFilePreview.localURL(from: "./results.MARKDOWN", workingDirectory: "/tmp")?.lastPathComponent == "results.MARKDOWN")
     }
 }

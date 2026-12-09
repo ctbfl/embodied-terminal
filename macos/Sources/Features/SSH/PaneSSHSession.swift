@@ -7,12 +7,14 @@ import Foundation
 final class PaneSSHSession: ObservableObject {
     @Published private(set) var machine: String?
     private var reportedDirectory: (sessionID: String, path: String)?
+    private var shellReportedDirectory: (sessionID: String, path: String)?
     private var reportedShellPID: (sessionID: String, pid: UInt32)?
 
-    struct UploadTarget {
+    struct UploadTarget: Sendable {
         let sessionID: String
         let destination: String
         let lastDirectory: String?
+        let lastShellDirectory: String?
         let shellPID: UInt32
         let route: SSHFileTransfer.Route
 
@@ -56,6 +58,7 @@ final class PaneSSHSession: ObservableObject {
         return UploadTarget(
             sessionID: session.id, destination: destination,
             lastDirectory: reportedDirectory?.sessionID == session.id ? reportedDirectory?.path : nil,
+            lastShellDirectory: shellReportedDirectory?.sessionID == session.id ? shellReportedDirectory?.path : nil,
             shellPID: report.pid,
             route: route)
     }
@@ -64,6 +67,7 @@ final class PaneSSHSession: ObservableObject {
         guard let session = scan().foreground else { return }
         if let path = Self.directory(from: report, sessionID: session.id) {
             reportedDirectory = (session.id, path)
+            shellReportedDirectory = (session.id, path)
         } else if session.route != nil, let pid = Self.shellPID(from: report, sessionID: session.id) {
             reportedShellPID = (session.id, pid)
         }
@@ -96,6 +100,7 @@ final class PaneSSHSession: ObservableObject {
         if machine != current.foreground?.machine { machine = current.foreground?.machine }
         if !current.hasLiveProcess {
             reportedDirectory = nil
+            shellReportedDirectory = nil
             reportedShellPID = nil
         }
 

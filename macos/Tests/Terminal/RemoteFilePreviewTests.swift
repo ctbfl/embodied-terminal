@@ -6,12 +6,12 @@ import Testing
 struct RemoteFilePreviewTests {
     @Test func acceptsAnAbsoluteMediaPathWithLiteralUnicodeAndPunctuation() {
         let path = "/tmp/caf\u{e9} + @100%.png"
-        #expect(MediaFilePreview.mediaPath(from: path) == path)
+        #expect(MediaFilePreview.clipboardFilePath(from: path)?.path == path)
     }
 
-    @Test(arguments: ["relative.png", "remote.example.org:/tmp/file.png", "/tmp/not-media.txt"])
-    func ignoresTextWithoutAnAbsoluteMediaPath(_ text: String) {
-        #expect(MediaFilePreview.mediaPath(from: text) == nil)
+    @Test(arguments: ["remote.example.org:/tmp/file.png", "/tmp/not-media.zip"])
+    func ignoresUnsupportedClipboardPaths(_ text: String) {
+        #expect(MediaFilePreview.clipboardFilePath(from: text) == nil)
     }
 
     @Test func acceptsLiteralLocalPathsAndExplicitFileURLs() throws {

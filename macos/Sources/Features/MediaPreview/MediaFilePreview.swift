@@ -1,6 +1,9 @@
 import AppKit
+import AVFoundation
+import ImageIO
 import OSLog
 import Quartz
+import UniformTypeIdentifiers
 
 /// Presents local media and downloaded SSH media in the same preview.
 @MainActor
@@ -13,18 +16,47 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
     ]
     private nonisolated static let markdownExtensions: Set<String> = ["md", "markdown"]
+    private nonisolated static let audioExtensions: Set<String> = ["mp3", "wav", "m4a", "aiff"]
     private nonisolated static let mediaExtensions = imageExtensions.union([
-        "pdf", "mp4", "mov", "m4v", "mp3", "wav", "m4a", "aiff",
-    ]).union(markdownExtensions)
+        "pdf", "mp4", "mov", "m4v",
+    ]).union(markdownExtensions).union(audioExtensions)
     private nonisolated static let maxMarkdownBytes = 4 * 1024 * 1024
-    private let maxBytes = 100 * 1024 * 1024
+    private nonisolated static let maxTextBytes = 1024 * 1024
+    private nonisolated static let maxMediaBytes = 100 * 1024 * 1024
+    private nonisolated static let textFilenames: Set<String> = ["readme", "makefile", "dockerfile", "license", "changelog", ".gitignore"]
+    private nonisolated static let textExtensions: Set<String> = [
+        "conf", "log", "mdx", "rs", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml", "zig",
+    ]
     private var panel: MediaPreviewPanel?
     private var video: RemotePreviewVideoPlayback?
-    private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
+    private nonisolated static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
     private var directory: URL?
     private var transfer: SSHFileTransfer?
     private var monitor: Task<Void, Never>?
     private var documentTask: Task<Void, Never>?
+    private var clipboardLookup: Task<Void, Never>?
+    private var clipboardTransfer: SSHFileTransfer?
+
+    struct ClipboardFilePath: Sendable {
+        enum Kind: Sendable {
+            case media, video, markdown, text
+        }
+
+        let path: String
+        let kind: Kind
+        var isAbsolute: Bool { path.hasPrefix("/") }
+    }
+
+    private enum LocalPreviewContents: Sendable {
+        case media
+        case markdown(MarkdownPreviewDocument)
+        case text(String)
+    }
+
+    private enum PreparedClipboardFile: Sendable {
+        case video(String, SFTPClient.ReadableFile)
+        case local(URL, URL, LocalPreviewContents)
+    }
 
     nonisolated private static func pathText(from selection: String) -> String {
         var path = selection.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,11 +76,29 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             mediaExtensions.contains((path as NSString).pathExtension.lowercased())
     }
 
-    nonisolated static func mediaPath(from selection: String) -> String? {
+    nonisolated static func clipboardFilePath(from selection: String) -> ClipboardFilePath? {
         let path = pathText(from: selection)
-        guard path.hasPrefix("/"), isMediaPath(path),
-              path.rangeOfCharacter(from: CharacterSet(charactersIn: "*?[]\\")) == nil else { return nil }
-        return path
+        let hasUnsupportedHome = path.hasPrefix("~") && !path.hasPrefix("~/")
+        let hasRemoteSpecifier = path.range(of: #"^[^/]+:/"#, options: .regularExpression) != nil
+        guard !path.isEmpty, !path.hasSuffix("/"),
+              !hasRemoteSpecifier, !hasUnsupportedHome,
+              path.utf8.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let ext = (path as NSString).pathExtension.lowercased()
+        let filename = (path as NSString).lastPathComponent.lowercased()
+        let kind: ClipboardFilePath.Kind
+        if videoExtensions.contains(ext) {
+            kind = .video
+        } else if markdownExtensions.contains(ext) {
+            kind = .markdown
+        } else if mediaExtensions.contains(ext) {
+            kind = .media
+        } else if textFilenames.contains(filename) || textExtensions.contains(ext) ||
+                    (!ext.isEmpty && UTType(filenameExtension: ext)?.conforms(to: .text) == true) {
+            kind = .text
+        } else {
+            return nil
+        }
+        return ClipboardFilePath(path: path, kind: kind)
     }
 
     nonisolated static func supportsLocalMedia(_ file: URL) -> Bool {
@@ -162,7 +212,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
 
         let file = directory.appendingPathComponent(filename)
         let transfer = SSHFileTransfer(source: source)
-        let maxBytes = Self.markdownExtensions.contains(file.pathExtension.lowercased()) ? Self.maxMarkdownBytes : self.maxBytes
+        let maxBytes = Self.markdownExtensions.contains(file.pathExtension.lowercased()) ? Self.maxMarkdownBytes : Self.maxMediaBytes
         self.transfer = transfer
         monitor = Task {
             do {
@@ -197,12 +247,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                 self.transfer = nil
                 self.monitor = nil
                 let stream = RemoteVideoStream(transfer: transfer, file: file, path: path)
-                let playback = self.makeVideoPlayback()
-                let copy = MediaPreviewPanel.RemoteCopy(filename: filename) { destination in
-                    try await Self.saveRemoteVideo(path, source: source, to: destination)
-                }
-                panel.showMedia(playback.view, remoteCopy: copy)
-                playback.play(stream: stream)
+                self.presentRemoteVideo(stream, path: path, source: source, filename: filename, in: panel)
             } catch is CancellationError {
                 return
             } catch {
@@ -210,6 +255,149 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                 self.fail("Could not open the remote video. \(error.localizedDescription)")
             }
         }
+    }
+
+    func showClipboardFile(
+        _ selection: ClipboardFilePath,
+        source: SSHFileTransfer.Source,
+        lastShellDirectory: String? = nil,
+        relativeTo window: NSWindow?,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) {
+        cancelClipboardLookup()
+        let transfer = SSHFileTransfer(source: source)
+        clipboardTransfer = transfer
+        clipboardLookup = Task { [weak self, weak window] in
+            var unusedDirectory: URL?
+            var streaming = false
+            defer {
+                if !streaming { transfer.cancel() }
+                if let unusedDirectory { try? FileManager.default.removeItem(at: unusedDirectory) }
+                if self?.clipboardTransfer === transfer {
+                    self?.clipboardTransfer = nil
+                    self?.clipboardLookup = nil
+                }
+            }
+
+            do {
+                let prepared = try await transfer.perform { client in
+                    try Self.prepareClipboardFile(selection, source: source, lastShellDirectory: lastShellDirectory,
+                                                  client: client, checkCancellation: transfer.checkCancellation)
+                }
+                switch prepared {
+                case let .video(path, file):
+                    let stream = RemoteVideoStream(transfer: transfer, file: file, path: selection.path)
+                    guard try await stream.asset.load(.isPlayable), !Task.isCancelled, isCurrent(), let self else { return }
+                    let panel = self.beginClipboardPreview(selection, source: source, relativeTo: window)
+                    streaming = true
+                    self.presentRemoteVideo(stream, path: path, source: source,
+                                            filename: (selection.path as NSString).lastPathComponent, in: panel)
+                case let .local(folder, file, contents):
+                    unusedDirectory = folder
+                    if Self.audioExtensions.contains(file.pathExtension.lowercased()) {
+                        guard try await AVURLAsset(url: file).load(.isPlayable) else { return }
+                    }
+                    guard !Task.isCancelled, isCurrent(), let self,
+                          let view = Self.makeClipboardPreviewView(file: file, contents: contents) else { return }
+                    let panel = self.beginClipboardPreview(selection, source: source, relativeTo: window)
+                    self.directory = folder
+                    unusedDirectory = nil
+                    panel.showMedia(view, file: file, supportsImageZoom: Self.imageExtensions.contains(file.pathExtension.lowercased()))
+                }
+            } catch {
+                // Ordinary clipboard contents often aren't file paths.
+            }
+        }
+    }
+
+    private nonisolated static func prepareClipboardFile(
+        _ selection: ClipboardFilePath, source: SSHFileTransfer.Source, lastShellDirectory: String?,
+        client: SFTPClient, checkCancellation: () throws -> Void
+    ) throws -> PreparedClipboardFile {
+        let shellPID: UInt32? = if case let .pane(_, _, pid) = source { pid } else { nil }
+        let (path, handle) = try client.openClipboardPreviewFile(selection.path, shellPID: shellPID,
+                                                               lastShellDirectory: lastShellDirectory)
+        if selection.kind == .video { return .video(path, handle) }
+        defer { try? client.close(handle) }
+        let limit = switch selection.kind {
+        case .markdown: maxMarkdownBytes
+        case .text: maxTextBytes
+        default: maxMediaBytes
+        }
+        guard handle.size <= Int64(limit) else { throw SFTPClient.Failure.fileTooLarge }
+
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("embodied-preview-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        do {
+            let file = folder.appendingPathComponent((selection.path as NSString).lastPathComponent)
+            try client.copy(handle, to: file, checkCancellation: checkCancellation)
+            let contents: LocalPreviewContents
+            switch selection.kind {
+            case .markdown: contents = .markdown(try readMarkdown(file))
+            case .text:
+                let bytes = try Data(contentsOf: file)
+                guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
+                    throw CocoaError(.fileReadInapplicableStringEncoding)
+                }
+                contents = .text(text)
+            default: contents = .media
+            }
+            return .local(folder, file, contents)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private func beginClipboardPreview(
+        _ selection: ClipboardFilePath, source: SSHFileTransfer.Source, relativeTo window: NSWindow?
+    ) -> MediaPreviewPanel {
+        clipboardLookup = nil
+        clipboardTransfer = nil
+        let panel = makePanel()
+        resetTransfer()
+        panel.begin(filename: (selection.path as NSString).lastPathComponent, destination: source.displayName,
+                    fallbackScreen: window?.screen)
+        return panel
+    }
+
+    private static func makeClipboardPreviewView(file: URL, contents: LocalPreviewContents) -> NSView? {
+        switch contents {
+        case .markdown(let document):
+            return MarkdownPreviewView.make(document: document)
+        case .text(let text):
+            let scroll = NSTextView.scrollableTextView()
+            guard let view = scroll.documentView as? NSTextView else { return nil }
+            scroll.drawsBackground = true
+            scroll.backgroundColor = .textBackgroundColor
+            view.isEditable = false
+            view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            view.textColor = .textColor
+            view.backgroundColor = .textBackgroundColor
+            view.textContainerInset = NSSize(width: 12, height: 10)
+            view.string = text
+            return scroll
+        case .media:
+            if imageExtensions.contains(file.pathExtension.lowercased()) {
+                guard let image = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(image) > 0 else { return nil }
+            }
+            if file.pathExtension.lowercased() == "pdf", PDFDocument(url: file) == nil { return nil }
+            guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return nil }
+            preview.previewItem = file as NSURL
+            return preview
+        }
+    }
+
+    private func presentRemoteVideo(
+        _ stream: RemoteVideoStream, path: String, source: SSHFileTransfer.Source, filename: String, in panel: MediaPreviewPanel
+    ) {
+        let playback = makeVideoPlayback()
+        let copy = MediaPreviewPanel.RemoteCopy(filename: filename) { destination in
+            try await Self.saveRemoteVideo(path, source: source, to: destination)
+        }
+        panel.showMedia(playback.view, remoteCopy: copy)
+        playback.play(stream: stream)
     }
 
     private nonisolated static func saveRemoteVideo(_ path: String, source: SSHFileTransfer.Source, to destination: URL)
@@ -238,11 +426,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     func cancelPendingPreview() {
+        cancelClipboardLookup()
         guard monitor != nil || documentTask != nil else { return }
         dismiss()
     }
 
     func dismiss() {
+        cancelClipboardLookup()
         panel?.close()
     }
 
@@ -281,17 +471,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         panel.showMessage("Reading Markdown…")
         let read = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let handle = try FileHandle(forReadingFrom: file)
-            defer { try? handle.close() }
-            let data = try handle.read(upToCount: Self.maxMarkdownBytes + 1) ?? Data()
-            guard data.count <= Self.maxMarkdownBytes else {
-                throw CocoaError(.fileReadTooLarge)
-            }
-            guard let source = String(data: data, encoding: .utf8) else {
-                throw CocoaError(.fileReadInapplicableStringEncoding)
-            }
-            try Task.checkCancellation()
-            return try MarkdownPreviewDocument(source: source)
+            return try Self.readMarkdown(file)
         }
         documentTask = Task { [weak self] in
             let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
@@ -304,6 +484,16 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                 self.fail("Could not open the Markdown file. \(error.localizedDescription)")
             }
         }
+    }
+
+    private nonisolated static func readMarkdown(_ file: URL) throws -> MarkdownPreviewDocument {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxMarkdownBytes + 1) ?? Data()
+        guard data.count <= maxMarkdownBytes else { throw CocoaError(.fileReadTooLarge) }
+        guard let source = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+        try Task.checkCancellation()
+        return try MarkdownPreviewDocument(source: source)
     }
 
     private func makePanel() -> MediaPreviewPanel {
@@ -320,6 +510,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     private func resetTransfer() {
+        cancelClipboardLookup()
         monitor?.cancel()
         monitor = nil
         documentTask?.cancel()
@@ -331,5 +522,12 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         panel?.clearMedia()
         if let directory { try? FileManager.default.removeItem(at: directory) }
         directory = nil
+    }
+
+    private func cancelClipboardLookup() {
+        clipboardLookup?.cancel()
+        clipboardLookup = nil
+        clipboardTransfer?.cancel()
+        clipboardTransfer = nil
     }
 }
