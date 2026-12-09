@@ -16,7 +16,7 @@ struct ClipboardFilePreviewTests {
 
     @Test(arguments: ["notes/main.swift", "/work/main.swift", "lib/main.zig", "Makefile", "app.ts"])
     func recognizesSourceCodePaths(_ path: String) {
-        #expect(MediaFilePreview.clipboardFilePath(from: path)?.kind == .text)
+        #expect(MediaFilePreview.clipboardFilePath(from: path)?.renderer == .text)
     }
 
     @Test(arguments: ["", "hello", "notes/", "one.png\ntwo.png", "https://example.org/foo.md", "file:///tmp/plot.png", "file.zip"])

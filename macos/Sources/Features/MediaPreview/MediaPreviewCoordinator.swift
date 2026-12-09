@@ -7,16 +7,19 @@ final class MediaPreviewCoordinator {
     let settings = RemotePreviewSettings()
     private let mediaClipboard = MediaClipboardObserver()
     private var subscription: AnyCancellable?
+    private var fileRulesSubscription: AnyCancellable?
     private weak var lastTerminalWindow: NSWindow?
 
     func start() {
         mediaClipboard.onChange = { [weak self] in self?.previewClipboardMedia(text: $0, files: $1) }
         subscription = settings.$automaticPreview
             .sink { [weak self] enabled in self?.updateAutomaticMediaPreview(enabled) }
+        fileRulesSubscription = settings.$fileRules.dropFirst().sink { _ in MediaFilePreview.shared.dismiss() }
     }
 
     func stop() {
         subscription?.cancel()
+        fileRulesSubscription?.cancel()
         mediaClipboard.stop()
     }
 
@@ -28,8 +31,9 @@ final class MediaPreviewCoordinator {
         let preview = MediaFilePreview.shared
         preview.cancelPendingPreview()
         let window = terminalWindow
+        let rules = settings.fileRules
         if !files.isEmpty {
-            if files.count == 1 { preview.showLocal(files[0], relativeTo: window) }
+            if files.count == 1 { preview.showLocal(files[0], relativeTo: window, rules: rules) }
             return
         }
         guard let text else { return }
@@ -37,13 +41,13 @@ final class MediaPreviewCoordinator {
             preview.showFormula(latex, relativeTo: window)
             return
         }
-        if let file = MediaFilePreview.explicitLocalURL(from: text) {
-            preview.showLocal(file, relativeTo: window)
+        if let file = MediaFilePreview.explicitLocalURL(from: text, rules: rules) {
+            preview.showLocal(file, relativeTo: window, rules: rules)
             return
         }
 
         let surface = (window?.windowController as? BaseTerminalController)?.focusedSurface
-        let selection = MediaFilePreview.clipboardFilePath(from: text)
+        let selection = MediaFilePreview.clipboardFilePath(from: text, rules: rules)
         let revision = NSPasteboard.general.changeCount
         if let pane = surface?.sshSession, pane.hasForegroundSession {
             guard let surface, let window, NSApp.isActive, NSApp.keyWindow === window,
@@ -59,8 +63,8 @@ final class MediaPreviewCoordinator {
         }
 
         let defaultHost = settings.defaultHost
-        if let file = MediaFilePreview.localURL(from: text, workingDirectory: surface?.pwd),
-           preview.showLocal(file, relativeTo: window, allowMissing: defaultHost != nil && selection?.isAbsolute == true) {
+        if let file = MediaFilePreview.localURL(from: text, workingDirectory: surface?.pwd, rules: rules),
+           preview.showLocal(file, relativeTo: window, allowMissing: defaultHost != nil && selection?.isAbsolute == true, rules: rules) {
             return
         }
         if let defaultHost, let selection, selection.isAbsolute {

@@ -3,7 +3,6 @@ import AVFoundation
 import ImageIO
 import OSLog
 import Quartz
-import UniformTypeIdentifiers
 
 /// Presents local media and downloaded SSH media in the same preview.
 @MainActor
@@ -12,24 +11,8 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     nonisolated static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "dev.embodied.terminal", category: "media-preview")
 
-    private nonisolated static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
-    ]
-    private nonisolated static let markdownExtensions: Set<String> = ["md", "markdown"]
-    private nonisolated static let audioExtensions: Set<String> = ["mp3", "wav", "m4a", "aiff"]
-    private nonisolated static let mediaExtensions = imageExtensions.union([
-        "pdf", "mp4", "mov", "m4v",
-    ]).union(markdownExtensions).union(audioExtensions)
-    private nonisolated static let maxMarkdownBytes = 4 * 1024 * 1024
-    private nonisolated static let maxTextBytes = 1024 * 1024
-    private nonisolated static let maxMediaBytes = 100 * 1024 * 1024
-    private nonisolated static let textFilenames: Set<String> = ["readme", "makefile", "dockerfile", "license", "changelog", ".gitignore"]
-    private nonisolated static let textExtensions: Set<String> = [
-        "conf", "log", "mdx", "rs", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml", "zig",
-    ]
     private var panel: MediaPreviewPanel?
     private var video: RemotePreviewVideoPlayback?
-    private nonisolated static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
     private var directory: URL?
     private var transfer: SSHFileTransfer?
     private var monitor: Task<Void, Never>?
@@ -38,17 +21,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     private var clipboardTransfer: SSHFileTransfer?
 
     struct ClipboardFilePath: Sendable {
-        enum Kind: Sendable {
-            case media, video, markdown, text
-        }
-
         let path: String
-        let kind: Kind
+        let renderer: FilePreviewRenderer
         var isAbsolute: Bool { path.hasPrefix("/") }
     }
 
     private enum LocalPreviewContents: Sendable {
-        case media
+        case media(FilePreviewRenderer)
         case markdown(MarkdownPreviewDocument)
         case text(String)
     }
@@ -71,53 +50,38 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         return path
     }
 
-    nonisolated private static func isMediaPath(_ path: String) -> Bool {
-        path.utf8.count <= 4096 && path.rangeOfCharacter(from: .controlCharacters) == nil &&
-            mediaExtensions.contains((path as NSString).pathExtension.lowercased())
+    nonisolated private static func isValidPath(_ path: String) -> Bool {
+        path.utf8.count <= 4096 && path.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
-    nonisolated static func clipboardFilePath(from selection: String) -> ClipboardFilePath? {
+    nonisolated static func clipboardFilePath(from selection: String, rules: FilePreviewRules = .init()) -> ClipboardFilePath? {
         let path = pathText(from: selection)
         let hasUnsupportedHome = path.hasPrefix("~") && !path.hasPrefix("~/")
         let hasRemoteSpecifier = path.range(of: #"^[^/]+:/"#, options: .regularExpression) != nil
         guard !path.isEmpty, !path.hasSuffix("/"),
               !hasRemoteSpecifier, !hasUnsupportedHome,
-              path.utf8.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-        let ext = (path as NSString).pathExtension.lowercased()
-        let filename = (path as NSString).lastPathComponent.lowercased()
-        let kind: ClipboardFilePath.Kind
-        if videoExtensions.contains(ext) {
-            kind = .video
-        } else if markdownExtensions.contains(ext) {
-            kind = .markdown
-        } else if mediaExtensions.contains(ext) {
-            kind = .media
-        } else if textFilenames.contains(filename) || textExtensions.contains(ext) ||
-                    (!ext.isEmpty && UTType(filenameExtension: ext)?.conforms(to: .text) == true) {
-            kind = .text
-        } else {
-            return nil
-        }
-        return ClipboardFilePath(path: path, kind: kind)
+              isValidPath(path), let renderer = rules.renderer(forPath: path), renderer != .hidden else { return nil }
+        return ClipboardFilePath(path: path, renderer: renderer)
     }
 
-    nonisolated static func supportsLocalMedia(_ file: URL) -> Bool {
+    nonisolated private static func renderer(forLocalFile file: URL, rules: FilePreviewRules) -> FilePreviewRenderer? {
         guard file.isFileURL, file.user == nil, file.password == nil,
-              file.port == nil, file.query == nil, file.fragment == nil else { return false }
-        if let host = file.host, !host.isEmpty, host.lowercased() != "localhost" { return false }
-        return file.path.hasPrefix("/") && isMediaPath(file.path)
+              file.port == nil, file.query == nil, file.fragment == nil,
+              file.path.hasPrefix("/"), isValidPath(file.path) else { return nil }
+        if let host = file.host, !host.isEmpty, host.lowercased() != "localhost" { return nil }
+        return rules.renderer(forPath: file.path)
     }
 
-    nonisolated static func explicitLocalURL(from selection: String) -> URL? {
+    nonisolated static func explicitLocalURL(from selection: String, rules: FilePreviewRules = .init()) -> URL? {
         let path = pathText(from: selection)
-        guard let file = URL(string: path), supportsLocalMedia(file) else { return nil }
+        guard let file = URL(string: path), renderer(forLocalFile: file, rules: rules) != nil else { return nil }
         return file
     }
 
-    nonisolated static func localURL(from selection: String, workingDirectory: String?) -> URL? {
+    nonisolated static func localURL(from selection: String, workingDirectory: String?, rules: FilePreviewRules = .init()) -> URL? {
         let path = pathText(from: selection)
-        if let file = explicitLocalURL(from: path) { return file }
-        guard isMediaPath(path) else { return nil }
+        if let file = explicitLocalURL(from: path, rules: rules) { return file }
+        guard isValidPath(path), rules.renderer(forPath: path) != nil else { return nil }
         if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
         if path.hasPrefix("~/") { return URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
         if path.hasPrefix("./") || path.hasPrefix("../"),
@@ -130,8 +94,14 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
 
     /// Returns false for a missing local file when a configured SSH fallback is available.
     @discardableResult
-    func showLocal(_ file: URL, relativeTo window: NSWindow?, allowMissing: Bool = false) -> Bool {
-        guard Self.supportsLocalMedia(file) else { return false }
+    func showLocal(
+        _ file: URL,
+        relativeTo window: NSWindow?,
+        allowMissing: Bool = false,
+        rules: FilePreviewRules = .init()
+    ) -> Bool {
+        guard let renderer = Self.renderer(forLocalFile: file, rules: rules) else { return false }
+        guard renderer != .hidden else { return true }
         do {
             let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey])
             guard values.isRegularFile == true else {
@@ -149,7 +119,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
 
         beginLocalPreview(file, relativeTo: window)
-        present(file)
+        present(file, renderer: renderer)
         return true
     }
 
@@ -186,15 +156,18 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             [CocoaError.fileNoSuchFile.rawValue, CocoaError.fileReadNoSuchFile.rawValue].contains(error.code)
     }
 
-    func show(path: String, source: SSHFileTransfer.Source, relativeTo window: NSWindow?) {
+    func show(
+        path: String, source: SSHFileTransfer.Source, renderer: FilePreviewRenderer,
+        relativeTo window: NSWindow?
+    ) {
+        guard renderer != .hidden else { return }
         let panel = makePanel()
         resetTransfer()
         let filename = (path as NSString).lastPathComponent
         let destination = source.displayName
-        let isVideo = Self.videoExtensions.contains((path as NSString).pathExtension.lowercased())
-        panel.showMessage(isVideo ? "Opening video from \(destination)…" : "Downloading from \(destination)…")
+        panel.showMessage(renderer == .video ? "Opening video from \(destination)…" : "Downloading from \(destination)…")
         panel.begin(filename: filename, destination: destination, fallbackScreen: window?.screen)
-        if isVideo {
+        guard let maxBytes = renderer.byteLimit else {
             openRemoteVideo(path, source: source, filename: filename, in: panel)
             return
         }
@@ -212,7 +185,6 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
 
         let file = directory.appendingPathComponent(filename)
         let transfer = SSHFileTransfer(source: source)
-        let maxBytes = Self.markdownExtensions.contains(file.pathExtension.lowercased()) ? Self.maxMarkdownBytes : Self.maxMediaBytes
         self.transfer = transfer
         monitor = Task {
             do {
@@ -223,7 +195,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                 transfer.cancel()
                 self.transfer = nil
                 self.monitor = nil
-                present(file)
+                present(file, renderer: renderer)
             } catch is CancellationError {
                 return
             } catch {
@@ -294,15 +266,15 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
                                             filename: (selection.path as NSString).lastPathComponent, in: panel)
                 case let .local(folder, file, contents):
                     unusedDirectory = folder
-                    if Self.audioExtensions.contains(file.pathExtension.lowercased()) {
+                    if selection.renderer == .audio {
                         guard try await AVURLAsset(url: file).load(.isPlayable) else { return }
                     }
                     guard !Task.isCancelled, isCurrent(), let self,
-                          let view = Self.makeClipboardPreviewView(file: file, contents: contents) else { return }
+                          let view = Self.makePreviewView(file: file, contents: contents) else { return }
                     let panel = self.beginClipboardPreview(selection, source: source, relativeTo: window)
                     self.directory = folder
                     unusedDirectory = nil
-                    panel.showMedia(view, file: file, supportsImageZoom: Self.imageExtensions.contains(file.pathExtension.lowercased()))
+                    panel.showMedia(view, file: file, supportsImageZoom: selection.renderer == .image)
                 }
             } catch {
                 // Ordinary clipboard contents often aren't file paths.
@@ -317,14 +289,9 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         let shellPID: UInt32? = if case let .pane(_, _, pid) = source { pid } else { nil }
         let (path, handle) = try client.openClipboardPreviewFile(selection.path, shellPID: shellPID,
                                                                lastShellDirectory: lastShellDirectory)
-        if selection.kind == .video { return .video(path, handle) }
+        if selection.renderer == .video { return .video(path, handle) }
         defer { try? client.close(handle) }
-        let limit = switch selection.kind {
-        case .markdown: maxMarkdownBytes
-        case .text: maxTextBytes
-        default: maxMediaBytes
-        }
-        guard handle.size <= Int64(limit) else { throw SFTPClient.Failure.fileTooLarge }
+        guard let limit = selection.renderer.byteLimit, handle.size <= Int64(limit) else { throw SFTPClient.Failure.fileTooLarge }
 
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("embodied-preview-\(UUID().uuidString)", isDirectory: true)
@@ -332,17 +299,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         do {
             let file = folder.appendingPathComponent((selection.path as NSString).lastPathComponent)
             try client.copy(handle, to: file, checkCancellation: checkCancellation)
-            let contents: LocalPreviewContents
-            switch selection.kind {
-            case .markdown: contents = .markdown(try readMarkdown(file))
-            case .text:
-                let bytes = try Data(contentsOf: file)
-                guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
-                    throw CocoaError(.fileReadInapplicableStringEncoding)
-                }
-                contents = .text(text)
-            default: contents = .media
-            }
+            let contents = try readContents(file, renderer: selection.renderer)
             return .local(folder, file, contents)
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -362,7 +319,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         return panel
     }
 
-    private static func makeClipboardPreviewView(file: URL, contents: LocalPreviewContents) -> NSView? {
+    private static func makePreviewView(file: URL, contents: LocalPreviewContents) -> NSView? {
         switch contents {
         case .markdown(let document):
             return MarkdownPreviewView.make(document: document)
@@ -378,11 +335,11 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             view.textContainerInset = NSSize(width: 12, height: 10)
             view.string = text
             return scroll
-        case .media:
-            if imageExtensions.contains(file.pathExtension.lowercased()) {
+        case .media(let renderer):
+            if renderer == .image {
                 guard let image = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(image) > 0 else { return nil }
             }
-            if file.pathExtension.lowercased() == "pdf", PDFDocument(url: file) == nil { return nil }
+            if renderer == .pdf, PDFDocument(url: file) == nil { return nil }
             guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return nil }
             preview.previewItem = file as NSURL
             return preview
@@ -436,14 +393,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         panel?.close()
     }
 
-    private func present(_ file: URL) {
+    private func present(_ file: URL, renderer: FilePreviewRenderer) {
         guard let panel else { return }
-        let fileExtension = file.pathExtension.lowercased()
-        if Self.markdownExtensions.contains(fileExtension) {
-            presentMarkdown(file, in: panel)
+        if renderer == .markdown || renderer == .text {
+            presentTextFile(file, renderer: renderer, in: panel)
             return
         }
-        if Self.videoExtensions.contains(fileExtension) {
+        if renderer == .video {
             let video = makeVideoPlayback()
             panel.showMedia(video.view, file: file)
             video.play(file: file)
@@ -451,12 +407,11 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             return
         }
 
-        guard let preview = QLPreviewView(frame: .zero, style: .normal) else {
+        guard let preview = Self.makePreviewView(file: file, contents: .media(renderer)) else {
             fail("Quick Look could not open the file.")
             return
         }
-        panel.showMedia(preview, file: file, supportsImageZoom: Self.imageExtensions.contains(file.pathExtension.lowercased()))
-        preview.previewItem = file as NSURL
+        panel.showMedia(preview, file: file, supportsImageZoom: renderer == .image)
         Self.logger.notice("Remote media is ready in Quick Look")
     }
 
@@ -467,33 +422,38 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         return playback
     }
 
-    private func presentMarkdown(_ file: URL, in panel: MediaPreviewPanel) {
-        panel.showMessage("Reading Markdown…")
+    private func presentTextFile(_ file: URL, renderer: FilePreviewRenderer, in panel: MediaPreviewPanel) {
+        panel.showMessage("Reading file…")
         let read = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try Self.readMarkdown(file)
+            return try Self.readContents(file, renderer: renderer)
         }
         documentTask = Task { [weak self] in
             let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
             guard !Task.isCancelled, let self else { return }
             self.documentTask = nil
             switch result {
-            case .success(let document):
-                self.panel?.showMedia(MarkdownPreviewView.make(document: document), file: file)
+            case .success(let contents):
+                if let view = Self.makePreviewView(file: file, contents: contents) {
+                    self.panel?.showMedia(view, file: file)
+                }
             case .failure(let error):
-                self.fail("Could not open the Markdown file. \(error.localizedDescription)")
+                self.fail("Could not open the file. \(error.localizedDescription)")
             }
         }
     }
 
-    private nonisolated static func readMarkdown(_ file: URL) throws -> MarkdownPreviewDocument {
+    private nonisolated static func readContents(_ file: URL, renderer: FilePreviewRenderer) throws -> LocalPreviewContents {
+        guard renderer == .text || renderer == .markdown, let limit = renderer.byteLimit else { return .media(renderer) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: maxMarkdownBytes + 1) ?? Data()
-        guard data.count <= maxMarkdownBytes else { throw CocoaError(.fileReadTooLarge) }
-        guard let source = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+        guard !data.contains(0), let source = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
         try Task.checkCancellation()
-        return try MarkdownPreviewDocument(source: source)
+        return renderer == .markdown ? .markdown(try MarkdownPreviewDocument(source: source)) : .text(source)
     }
 
     private func makePanel() -> MediaPreviewPanel {
