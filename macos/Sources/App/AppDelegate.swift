@@ -151,9 +151,18 @@ class AppDelegate: NSObject,
 
     /// Manages updates
     let updateController = UpdateController()
-    var updateViewModel: UpdateViewModel {
-        updateController.viewModel
+    private var simulatesUpdates: Bool {
+        #if DEBUG
+        simulatedUpdate != nil
+        #else
+        false
+        #endif
     }
+    #if DEBUG
+    private var simulatedUpdate: UpdateSimulator? {
+        ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SIMULATE_UPDATE"].flatMap(UpdateSimulator.init(rawValue:))
+    }
+    #endif
 
     /// The elapsed time since the process was started
     var timeSinceLaunch: TimeInterval {
@@ -234,6 +243,7 @@ class AppDelegate: NSObject,
         ghosttyConfigDidChange(config: ghostty.config)
 
         // Start our update checker.
+        menuCheckForUpdates?.isHidden = !updateController.hasUpdateFeed && !simulatesUpdates
         updateController.startUpdater()
 
         // Register our service provider. This must happen after everything is initialized.
@@ -1035,8 +1045,13 @@ class AppDelegate: NSObject,
     }
 
     @IBAction func checkForUpdates(_ sender: Any?) {
+        #if DEBUG
+        if let simulatedUpdate {
+            DispatchQueue.main.async { simulatedUpdate.show() }
+            return
+        }
+        #endif
         updateController.checkForUpdates()
-        // UpdateSimulator.happyPath.simulate(with: updateViewModel)
     }
 
     @IBAction func newWindow(_ sender: Any?) {

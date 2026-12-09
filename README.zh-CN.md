@@ -66,6 +66,8 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 复制路径后会自动打开预览。这项功能可在 **Settings → Media Preview** 中调整。
 
+如果 **Embodied Terminal** 菜单里有 **Check for Updates…**，就可以在应用内更新。从没有这个菜单项的旧版升级时，手动安装一次最新的 DMG 即可。
+
 主题、字体和快捷键沿用 Ghostty 的配置选项。详见 [Ghostty 文档](https://ghostty.org/docs)。
 
 ## SSH 配置

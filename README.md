@@ -66,6 +66,8 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 
 Copied paths are previewed automatically. You can change this under **Settings → Media Preview**.
 
+When your build has **Check for Updates…** in the **Embodied Terminal** menu, you can install new versions from the app. To move from an older build without that menu item, install the latest DMG once.
+
 Themes, fonts and key bindings use Ghostty's configuration options, which are covered in the [Ghostty documentation](https://ghostty.org/docs).
 
 ## SSH setup
@@ -106,6 +108,27 @@ A fresh Xcode installation also needs the Metal Toolchain. If `xcrun --sdk macos
 Run the macOS unit tests with `macos/build.nu --action test`.
 
 To install a local build, run `python3 macos/install.py`. The installer needs an Apple Development signing identity and places the app at `/Applications/Embodied Terminal.app`, so Dock shortcuts keep working. If you have an installation from before the rename, it updates that copy in place. Updates are available from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases).
+
+### Prepare an in-app update
+
+Use the `bin` directory from the [Sparkle tools](https://sparkle-project.org/documentation/publishing/). Generate the project's key once with `generate_keys --account dev.embodied.terminal`. The private key stays in Keychain. Build with the public key and use a build number greater than the previous release's `CFBundleVersion`.
+
+```sh
+macos/build.nu --configuration Release --arch arm64 --version "$version" --build-number "$build_number" \
+  --update-public-key "$("$sparkle_bin/generate_keys" --account dev.embodied.terminal -p)"
+```
+
+Sign with Developer ID, notarize, and staple the final DMG before generating the appcast. Put the completed DMG in a fresh release directory and generate its signed update feed with Sparkle.
+
+```sh
+repo_url=https://github.com/ctbfl/embodied-terminal
+tag="v$version"
+"$sparkle_bin/generate_appcast" --account dev.embodied.terminal --maximum-deltas 0 \
+  --download-url-prefix "$repo_url/releases/download/$tag/" \
+  --link "$repo_url/releases/tag/$tag" "$release_directory"
+```
+
+Attach the DMG and `appcast.xml` to the same draft GitHub Release, then publish it as the latest stable release. Sparkle fetches the feed at `releases/latest/download/appcast.xml` and uses the versioned DMG URL from that feed.
 
 The [contributing guide](CONTRIBUTING.md) explains how the project stays close to upstream Ghostty.
 

@@ -104,8 +104,21 @@
 			</array>
 		</dict>
 	</array>
+#if EMBODIED_ENABLE_UPDATES
+	<key>SUFeedURL</key>
+	<string>$(EMBODIED_UPDATE_FEED_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(EMBODIED_UPDATE_PUBLIC_KEY)</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+#else
 	<key>SUEnableAutomaticChecks</key>
 	<false/>
+#endif
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

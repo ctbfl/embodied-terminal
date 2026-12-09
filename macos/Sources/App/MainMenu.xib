@@ -87,6 +87,12 @@
                                     <action selector="showAbout:" target="-1" id="tGt-68-tLn"/>
                                 </connections>
                             </menuItem>
+                            <menuItem title="Check for Updates…" hidden="YES" id="GEA-5y-yzH">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="checkForUpdates:" target="bbz-4X-AYv" id="tMP-Y7-9wQ"/>
+                                </connections>
+                            </menuItem>
                             <menuItem isSeparatorItem="YES" id="VOq-y0-SEH"/>
                             <menuItem title="Settings…" id="eSP-sR-4mA">
                                 <modifierMask key="keyEquivalentModifierMask"/>
