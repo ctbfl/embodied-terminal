@@ -14,6 +14,12 @@ pub const Session = struct {
         return if (self.managed) |managed| managed.argv else null;
     }
 
+    pub fn controlSocket(self: Session) ?[]const u8 {
+        if (self.registration == null) return null;
+        const managed = self.managed orelse return null;
+        return if (managed.relay_target == null) managed.socket else null;
+    }
+
     pub fn deinit(self: Session) void {
         if (self.registration) |path| unregisterDestination(path);
         if (self.managed) |managed| std.Io.Dir.cwd().deleteTree(global.io(), managed.socket_dir) catch {};
@@ -125,6 +131,7 @@ fn newSSHSessionID(alloc: Allocator) Allocator.Error![]const u8 {
 const ManagedSession = struct {
     argv: []const []const u8,
     socket_dir: []const u8,
+    socket: []const u8,
     relay_target: ?[]const u8,
 };
 
@@ -136,12 +143,42 @@ pub const Invocation = struct {
 /// Recognize a login without a trailing remote shell command. Keep the
 /// connection options so the terminal and the control socket take the same route.
 pub fn transferInvocation(args: []const []const u8) ?Invocation {
+    const split = splitInvocation(args) orelse return null;
+    const target = interactiveDestination(split.target_and_command) orelse return null;
+    return .{ .options = split.options, .destination = target };
+}
+
+pub const SplitInvocation = struct {
+    options: []const []const u8,
+    target_and_command: []const []const u8,
+
+    /// Leave configured RemoteCommand sessions intact, including delegated logins.
+    pub fn terminfoLogin(self: SplitInvocation, config: []const u8, has_tty: bool) ?Invocation {
+        if (self.target_and_command.len == 0) return null;
+        var tty = false;
+        var stdin_null = false;
+        var forced_tty = false;
+        var lines = std.mem.tokenizeScalar(u8, config, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, line, "remotecommand ") and !std.mem.eql(u8, line, "remotecommand none")) return null;
+            if (std.mem.startsWith(u8, line, "sessiontype ") and !std.mem.eql(u8, line, "sessiontype default")) return null;
+            if (std.mem.eql(u8, line, "forkafterauthentication yes")) return null;
+            if (std.mem.eql(u8, line, "stdinnull yes")) stdin_null = true;
+            if (std.mem.eql(u8, line, "requesttty force")) forced_tty = true;
+            if (std.mem.eql(u8, line, "requesttty true") or std.mem.eql(u8, line, "requesttty yes")) tty = true;
+            if (std.mem.eql(u8, line, "requesttty auto")) tty = self.target_and_command.len == 1;
+        }
+        if (!forced_tty and !(tty and has_tty and !stdin_null)) return null;
+        return .{ .options = self.options, .destination = self.target_and_command[0] };
+    }
+};
+
+pub fn splitInvocation(args: []const []const u8) ?SplitInvocation {
     var index: usize = 0;
     while (index < args.len and std.mem.startsWith(u8, args[index], "-")) : (index += 1) {
         const arg = args[index];
         if (std.mem.eql(u8, arg, "--")) {
-            const target = interactiveDestination(args[index + 1 ..]) orelse return null;
-            return .{ .options = args[0..index], .destination = target };
+            return .{ .options = args[0..index], .target_and_command = args[index + 1 ..] };
         }
         if (arg.len < 2) return null;
         for (arg[1..], 2..) |flag, value_start| {
@@ -161,8 +198,7 @@ pub fn transferInvocation(args: []const []const u8) ?Invocation {
             }
         }
     }
-    const target = interactiveDestination(args[index..]) orelse return null;
-    return .{ .options = args[0..index], .destination = target };
+    return .{ .options = args[0..index], .target_and_command = args[index..] };
 }
 
 fn safeConnectionOption(option: []const u8) bool {
@@ -170,9 +206,9 @@ fn safeConnectionOption(option: []const u8) bool {
     const key = parts.next() orelse return false;
     if (parts.next() == null) return false;
     const allowed = [_][]const u8{
-        "BatchMode",           "ConnectTimeout",        "HostKeyAlias", "HostName",           "IdentitiesOnly",
-        "IdentityAgent",       "IdentityFile",          "Port",         "ProxyJump",          "ServerAliveCountMax",
-        "ServerAliveInterval", "StrictHostKeyChecking", "User",         "UserKnownHostsFile",
+        "BatchMode",           "ConnectTimeout",      "HostKeyAlias",          "HostName",  "IdentitiesOnly",
+        "IdentityAgent",       "IdentityFile",        "Port",                  "ProxyJump", "RequestTTY",
+        "ServerAliveCountMax", "ServerAliveInterval", "StrictHostKeyChecking", "User",      "UserKnownHostsFile",
     };
     for (allowed) |item| if (std.ascii.eqlIgnoreCase(key, item)) return true;
     return false;
@@ -203,7 +239,7 @@ fn prepareManagedSession(
         &.{ "--", login.destination, command },
     });
     std.Io.Dir.cwd().createDir(global.io(), socket_dir, .fromMode(0o700)) catch return null;
-    return .{ .argv = argv, .socket_dir = socket_dir, .relay_target = if (route.relay) |inner| inner.destination else null };
+    return .{ .argv = argv, .socket_dir = socket_dir, .socket = socket, .relay_target = if (route.relay) |inner| inner.destination else null };
 }
 
 fn relayCommand(alloc: Allocator, socket_dir: []const u8, bootstrap: []const u8, login: Invocation) ![]const u8 {
@@ -325,4 +361,26 @@ test "SSH pane keeps explicit connection flags for standard logins" {
     try testing.expectEqualStrings("-p2222", login.options[2]);
     try testing.expect(transferInvocation(&.{ "-N", "compute" }) == null);
     try testing.expect(transferInvocation(&.{ "compute", "hostname" }) == null);
+}
+
+test "SSH terminfo only prepares a remote PTY and strips the user's command" {
+    const testing = std.testing;
+    const login = splitInvocation(&.{ "-J", "gateway", "-p2222", "compute" }).?;
+    const prepared = login.terminfoLogin("requesttty auto\nsessiontype default\n", true).?;
+    try testing.expectEqualStrings("compute", prepared.destination);
+    try testing.expectEqualStrings("gateway", prepared.options[1]);
+    try testing.expect(login.terminfoLogin("requesttty auto\n", false) == null);
+    try testing.expect(login.terminfoLogin("requesttty false\n", true) == null);
+    try testing.expect(login.terminfoLogin("requesttty auto\nstdinnull yes\n", true) == null);
+    try testing.expect(login.terminfoLogin("requesttty auto\nsessiontype none\n", true) == null);
+    try testing.expect(login.terminfoLogin("requesttty force\nremotecommand ssh other\n", true) == null);
+    try testing.expect(splitInvocation(&.{ "-N", "compute" }) == null);
+    try testing.expect(splitInvocation(&.{ "-O", "exit", "compute" }) == null);
+
+    const command = splitInvocation(&.{ "-t", "compute", "hostname" }).?;
+    try testing.expect(command.terminfoLogin("requesttty auto\n", true) == null);
+    try testing.expectEqualStrings("compute", command.terminfoLogin("requesttty true\n", true).?.destination);
+    const forced = command.terminfoLogin("requesttty force\n", false).?;
+    try testing.expectEqualStrings("compute", forced.destination);
+    try testing.expectEqual(@as(usize, 1), forced.options.len);
 }

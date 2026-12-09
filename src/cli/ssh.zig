@@ -143,11 +143,11 @@ pub const Options = struct {
 ///          AcceptEnv COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION
 ///
 ///   2. **Install Ghostty's terminfo** (`--terminfo`). The first time you
-///      connect to a host, `+ssh` copies Ghostty's terminfo entry to it and
+///      open a remote terminal on a host, `+ssh` copies its terminfo entry and
 ///      compiles it with `tic`. This teaches programs on the remote host
 ///      how to use the `xterm-ghostty` terminal type. Successful installs
 ///      are cached (see `ghostty +ssh-cache`), so later connections to the
-///      same host skip this step.
+///      same host skip this step. The install and login share a connection.
 ///
 /// When either flag is enabled, `+ssh` also sets `TERM` for the remote
 /// session:
@@ -286,7 +286,8 @@ fn runInner(
         return 2;
     }
 
-    const interactive = if (comptime builtin.os.tag == .windows) false else std.c.isatty(0) == 1 and std.c.isatty(1) == 1 and std.c.isatty(2) == 1;
+    const has_tty = if (comptime builtin.os.tag == .windows) false else std.c.isatty(0) == 1;
+    const interactive = has_tty and std.c.isatty(1) == 1 and std.c.isatty(2) == 1;
     const destination = ssh_session.interactiveDestination(opts._ssh_args.items);
     if (opts.reconnect and (!interactive or destination == null)) {
         try stderr.writeAll("Error: --reconnect requires a terminal and one SSH alias or user@host. Set connection options in ~/.ssh/config.\n");
@@ -299,109 +300,94 @@ fn runInner(
         }
     }
 
+    const login = if (interactive and !opts.reconnect) ssh_session.transferInvocation(opts._ssh_args.items) else null;
+    const invocation = if (opts.terminfo) ssh_session.splitInvocation(opts._ssh_args.items) else null;
+    const config = if (invocation != null or (login != null and ssh_session.isEnabled()))
+        sshConfig(alloc, opts.ssh, opts._ssh_args.items)
+    else
+        null;
+    const env_opts: []const []const u8 = if (opts.@"forward-env") &.{
+        "-o", "SendEnv=COLORTERM",
+        "-o", "SendEnv=TERM_PROGRAM",
+        "-o", "SendEnv=TERM_PROGRAM_VERSION",
+    } else &.{};
+    const pane = if (interactive and !opts.reconnect)
+        try ssh_session.start(alloc, opts.ssh, env_opts, opts._ssh_args.items, login, config)
+    else
+        ssh_session.Session{};
+    defer pane.deinit();
+
+    const terminfo_login = if (invocation != null and config != null)
+        invocation.?.terminfoLogin(config.?, has_tty)
+    else
+        null;
+    var master: ?TerminfoMaster = null;
+    defer if (master) |m| m.close(opts.ssh);
     const session: struct {
-        term: []const u8,
+        term: []const u8 = "xterm-256color",
         to_cache: ?struct { cache: DiskCache, dest: []const u8 } = null,
     } = session: {
-        if (!opts.terminfo) break :session .{ .term = "xterm-256color" };
-
-        const dest = resolveDestination(alloc, opts.ssh, opts._ssh_args.items) orelse {
-            warnPrint(stderr, "could not resolve ssh destination; skipping terminfo install", .{});
-            break :session .{ .term = "xterm-256color" };
-        };
-
-        const cache: ?DiskCache = if (opts.cache) cache: {
+        const target = terminfo_login orelse break :session .{};
+        const dest = parseDestination(alloc, config.?);
+        const cache: ?DiskCache = if (opts.cache and dest != null) cache: {
             const path = DiskCache.defaultPath(alloc, "ghostty") catch |err| {
-                warnPrint(stderr, "ghostty terminfo cache unavailable: {t}", .{err});
-                break :session .{ .term = "xterm-256color" };
+                verbosePrint(opts, stderr, "terminfo cache unavailable: {t}", .{err});
+                break :cache null;
             };
             break :cache .{ .path = path };
         } else null;
 
         if (cache) |c| {
-            const cached = c.contains(
-                alloc,
-                dest,
-                terminfopkg.version,
-            ) catch |err| cached: {
-                if (DiskCache.isFailure(err)) warnPrint(
-                    stderr,
-                    "unable to read the cache '{s}': {t}",
-                    .{ c.path, err },
-                );
+            const cached = c.contains(alloc, dest.?, terminfopkg.version) catch |err| cached: {
+                verbosePrint(opts, stderr, "could not read terminfo cache: {t}", .{err});
                 break :cached false;
             };
-
-            if (cached) {
-                verbosePrint(opts, stderr, "dest: {s} (cached, skipping install)", .{dest});
-                break :session .{ .term = "xterm-ghostty" };
-            } else {
-                verbosePrint(opts, stderr, "dest: {s} (not cached, will install)", .{dest});
-            }
-        } else {
-            verbosePrint(opts, stderr, "dest: {s} (cache disabled, will install)", .{dest});
+            if (cached) break :session .{ .term = "xterm-ghostty" };
         }
 
-        stderr.print("Setting up xterm-ghostty terminfo on {s}...\n", .{dest}) catch {};
-        stderr.flush() catch {};
+        master = try TerminfoMaster.init(alloc, pane.controlSocket());
+        if (master == null) {
+            warnTerminfoFallback(stderr);
+            break :session .{};
+        }
+        const code = try master.?.authenticate(alloc, opts.ssh, env_opts, target);
+        if (code != 0) return code;
 
-        installRemoteTerminfo(alloc, opts, stderr) catch |err| {
-            warnPrint(stderr, "failed to install terminfo: {t}", .{err});
-            break :session .{ .term = "xterm-256color" };
+        installRemoteTerminfo(alloc, opts, stderr, master.?.socket) catch |err| {
+            verbosePrint(opts, stderr, "terminfo install failed: {t}", .{err});
+            warnTerminfoFallback(stderr);
+            break :session .{};
         };
         break :session .{
             .term = "xterm-ghostty",
-            .to_cache = if (cache) |c| .{ .cache = c, .dest = dest } else null,
+            .to_cache = if (cache) |c| .{ .cache = c, .dest = dest.? } else null,
         };
     };
 
-    // Set TERM in ssh's own environment instead of passing
-    // `-o SetEnv=TERM=...`. ssh only uses the first SetEnv it finds, so a
-    // SetEnv on the command line would replace every SetEnv in the user's
-    // ssh config. ssh sends TERM on its own when it opens a remote
-    // terminal, so the server doesn't need `AcceptEnv TERM` either.
-    //
-    // We do this whenever either feature is on, not only --forward-env.
-    // Otherwise a failed install with --forward-env=false would leave the
-    // inherited TERM=xterm-ghostty on a host that can't use it.
-    var environ_map: ?std.process.Environ.Map = if (opts.@"forward-env" or opts.terminfo)
+    // OpenSSH sends TERM whenever a remote PTY is allocated. Set it in
+    // the client environment to preserve any user SetEnv directives.
+    var environ_map: ?std.process.Environ.Map = if (opts.@"forward-env" or terminfo_login != null)
         try global.environMap()
     else
         null;
     defer if (environ_map) |*m| m.deinit();
     if (environ_map) |*m| try m.put("TERM", session.term);
 
-    // Build the full argv: [ssh, ...our opts, ...user args]
-    const env_opts: []const []const u8 = if (opts.@"forward-env") &.{
-        "-o", "SendEnv=COLORTERM",
-        "-o", "SendEnv=TERM_PROGRAM",
-        "-o", "SendEnv=TERM_PROGRAM_VERSION",
-    } else &.{};
-    const argv = try std.mem.concat(alloc, []const u8, &.{
-        &.{opts.ssh},
-        env_opts,
-        opts._ssh_args.items,
-    });
-    verbosePrint(opts, stderr, "exec: {f}", .{Joined{ .items = argv }});
-
+    const mux_opts: []const []const u8 = if (master) |m|
+        &.{ "-o", "ControlMaster=no", "-S", m.socket }
+    else
+        &.{};
     const child_env = if (environ_map) |*m| m else null;
     const exit_code = if (opts.reconnect)
-        try reconnectSession(alloc, opts, stderr, env_opts, destination.?, child_env)
+        try reconnectSession(alloc, opts, stderr, env_opts, mux_opts, destination.?, child_env)
     else plain: {
-        const login = if (interactive) ssh_session.transferInvocation(opts._ssh_args.items) else null;
-        const config = if (login != null and ssh_session.isEnabled())
-            sshConfig(alloc, opts.ssh, opts._ssh_args.items)
+        const argv = if (pane.argv()) |managed_argv|
+            try std.mem.concat(alloc, []const u8, &.{ managed_argv[0..1], mux_opts, managed_argv[1..] })
         else
-            null;
-        const pane = if (interactive)
-            try ssh_session.start(alloc, opts.ssh, env_opts, opts._ssh_args.items, login, config)
-        else
-            ssh_session.Session{};
-        defer pane.deinit();
-
-        const child_argv = pane.argv() orelse argv;
-        const code = childExec(child_argv, child_env) catch |err| {
-            try stderr.print("Error: failed to run {s}: {t}\n", .{ argv[0], err });
+            try std.mem.concat(alloc, []const u8, &.{ &.{opts.ssh}, mux_opts, env_opts, opts._ssh_args.items });
+        verbosePrint(opts, stderr, "exec: {f}", .{Joined{ .items = argv }});
+        const code = childExec(argv, child_env) catch |err| {
+            try stderr.print("Error: failed to run {s}: {t}\n", .{ opts.ssh, err });
             break :plain 1;
         };
         if (interactive and opts.@"mouse-cleanup" and code >= 128) resetInputModes();
@@ -485,6 +471,7 @@ fn reconnectSession(
     opts: *const Options,
     stderr: *std.Io.Writer,
     env_opts: []const []const u8,
+    mux_opts: []const []const u8,
     destination: []const u8,
     child_env: ?*const std.process.Environ.Map,
 ) !u8 {
@@ -504,8 +491,8 @@ fn reconnectSession(
         &.{ opts.ssh, "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3" },
         env_opts,
     });
-    const create_argv = try std.mem.concat(alloc, []const u8, &.{ base, &.{ "-T", "--", destination, create } });
-    const attach_argv = try std.mem.concat(alloc, []const u8, &.{ base, &.{ "-tt", "--", destination, attach } });
+    const create_argv = try std.mem.concat(alloc, []const u8, &.{ base, mux_opts, &.{ "-T", "--", destination, create } });
+    const attach_argv = try std.mem.concat(alloc, []const u8, &.{ base, mux_opts, &.{ "-tt", "--", destination, attach } });
     const retry_argv = try std.mem.concat(alloc, []const u8, &.{
         base, &.{ "-o", "BatchMode=yes", "-tt", "--", destination, attach },
     });
@@ -604,17 +591,6 @@ fn checkExit(term: std.process.Child.Term, label: []const u8) error{ChildFailed}
     }
 }
 
-/// Run `ssh -G <args>` and parse the output for `user` and `hostname`.
-/// Returns the resolved `user@hostname`, or null if the destination
-/// could not be resolved.
-fn resolveDestination(
-    alloc: Allocator,
-    ssh: []const u8,
-    args: []const []const u8,
-) ?[]const u8 {
-    return parseDestination(alloc, sshConfig(alloc, ssh, args) orelse return null);
-}
-
 fn sshConfig(
     alloc: Allocator,
     ssh: []const u8,
@@ -679,67 +655,85 @@ fn parseDestination(alloc: Allocator, stdout: []const u8) ?[]const u8 {
     return alloc.print("{s}@{s}:{s}", .{ user, host, port }) catch null;
 }
 
-/// Install Ghostty's terminfo on the remote host over a short-lived SSH
-/// ControlMaster connection. The master tears down with the client
-/// (`ControlPersist=no`) so no socket lingers.
+const TerminfoMaster = struct {
+    socket: []const u8,
+    directory: ?[]const u8 = null,
+
+    fn init(alloc: Allocator, pane_socket: ?[]const u8) !?TerminfoMaster {
+        if (pane_socket) |socket| return .{ .socket = socket };
+        // OpenSSH needs room for its temporary suffix in sockaddr_un.
+        const directory = try internal_os.randomTmpPath(alloc, "gssh-");
+        const socket = try std.fs.path.join(alloc, &.{ directory, "s" });
+        if (socket.len > 80) return null;
+        std.Io.Dir.cwd().createDir(global.io(), directory, .fromMode(0o700)) catch return null;
+        return .{ .socket = socket, .directory = directory };
+    }
+
+    fn authenticate(
+        self: TerminfoMaster,
+        alloc: Allocator,
+        ssh: []const u8,
+        env_opts: []const []const u8,
+        login: ssh_session.Invocation,
+    ) !u8 {
+        const argv = try std.mem.concat(alloc, []const u8, &.{
+            &.{ ssh, "-fN", "-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-o", "RemoteCommand=none", "-o", "ClearAllForwardings=yes", "-S", self.socket },
+            env_opts,
+            login.options,
+            &.{ "-T", "--", login.destination },
+        });
+        return childExec(argv, null);
+    }
+
+    fn close(self: TerminfoMaster, ssh: []const u8) void {
+        if (std.process.spawn(global.io(), .{
+            .argv = &.{ ssh, "-F", "/dev/null", "-S", self.socket, "-O", "exit", "--", "localhost" },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        })) |process| {
+            var child = process;
+            _ = child.wait(global.io()) catch {};
+        } else |_| {}
+        if (self.directory) |directory| std.Io.Dir.cwd().deleteTree(global.io(), directory) catch {};
+    }
+};
+
+fn warnTerminfoFallback(stderr: *std.Io.Writer) void {
+    stderr.writeAll("Could not install Ghostty terminfo. Continuing with TERM=xterm-256color.\n") catch return;
+    stderr.flush() catch {};
+}
+
+/// Use the authenticated master for the install, without requesting a PTY.
+/// A dead socket must fail here instead of starting another SSH connection.
 fn installRemoteTerminfo(
     alloc: Allocator,
     opts: *const Options,
     stderr: *std.Io.Writer,
+    socket: []const u8,
 ) !void {
     var buf: std.Io.Writer.Allocating = .init(alloc);
     defer buf.deinit();
     try terminfopkg.ghostty.encode(&buf.writer);
     const terminfo = buf.written();
 
-    // ControlPath is in TMPDIR with a short, random basename. ssh uses
-    // ControlPath as the bind address for a Unix domain socket; macOS
-    // limits sockaddr_un.sun_path to ~104 bytes, so keeping the path
-    // short leaves margin.
-    const control_path = try internal_os.randomTmpPath(alloc, "ghostty-ssh-");
-    const control_path_opt = try alloc.print(
-        "ControlPath={s}",
-        .{control_path},
-    );
-
-    // Under --verbose, let remote stderr through (the `tic` step is
-    // the most common failure source) and inherit ssh's stderr so it
-    // reaches the user's terminal. Other steps stay quiet either way.
-    const remote_script = if (opts.verbose)
+    const remote_script =
         \\command -v tic >/dev/null 2>&1 || exit 1
-        \\mkdir -p ~/.terminfo 2>/dev/null && tic -x - && exit 0
-        \\exit 1
-    else
-        \\command -v tic >/dev/null 2>&1 || exit 1
-        \\mkdir -p ~/.terminfo 2>/dev/null && tic -x - 2>/dev/null && exit 0
-        \\exit 1
+        \\mkdir -p "$HOME/.terminfo" && tic -x -o "$HOME/.terminfo" - && printf '\nGhostty terminfo installed\n'
     ;
-
-    // Set up an SSH ControlMaster scoped to this single install:
-    //   - ControlMaster=yes makes our client also act as the master.
-    //   - ControlPersist=no tears the master down when our client
-    //     exits; no socket lingers on the remote side.
-    const argv = try std.mem.concat(alloc, []const u8, &.{
-        &.{opts.ssh},
-        &.{
-            "-o", "ControlMaster=yes",
-            "-o", "ControlPersist=no",
-            "-o", control_path_opt,
-        },
-        opts._ssh_args.items,
-        &.{remote_script},
-    });
+    const argv = &.{ opts.ssh, "-F", "/dev/null", "-S", socket, "-o", "ProxyCommand=false", "-T", "--", "localhost", remote_script };
     verbosePrint(opts, stderr, "exec: {f}", .{Joined{ .items = argv }});
 
     var child = std.process.spawn(global.io(), .{
         .argv = argv,
         .stdin = .pipe,
-        .stdout = .ignore,
+        .stdout = .pipe,
         .stderr = if (opts.verbose) .inherit else .ignore,
     }) catch |err| {
         log.warn("terminfo install spawn failed: {}", .{err});
         return error.InstallFailed;
     };
+    defer child.kill(global.io());
 
     if (child.stdin) |stdin| {
         stdin.writeStreamingAll(global.io(), terminfo) catch {};
@@ -747,11 +741,18 @@ fn installRemoteTerminfo(
         child.stdin = null;
     }
 
+    var stdout_buffer: [4096]u8 = undefined;
+    var stdout_reader = child.stdout.?.readerStreaming(global.io(), &stdout_buffer);
+    var installed = false;
+    while (try stdout_reader.interface.takeDelimiter('\n')) |line| {
+        if (std.mem.eql(u8, line, "Ghostty terminfo installed")) installed = true;
+    }
     const term = child.wait(global.io()) catch |err| {
         log.warn("terminfo install wait failed: {}", .{err});
         return error.InstallFailed;
     };
     checkExit(term, "terminfo install") catch return error.InstallFailed;
+    if (!installed) return error.InstallFailed;
 }
 
 /// Run `argv` with the terminal's stdin, stdout, and stderr, and wait for

@@ -2970,6 +2970,7 @@ keybind: Keybinds = .{},
 ///     installations are cached locally to avoid repeat installations.
 ///     If desired, the `+ssh-cache` CLI action can be used to manage the installation
 ///     cache manually using various arguments.
+///     Enabled by default on macOS. Use `no-ssh-terminfo` to disable it.
 ///     (Available since: 1.2.0)
 ///
 ///   * `ssh-mouse-cleanup` - Reset interactive terminal input modes if SSH
@@ -8898,9 +8899,16 @@ pub const ShellIntegrationFeatures = packed struct {
     title: bool = true,
     @"ssh-env": bool = false,
     @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos,
-    @"ssh-terminfo": bool = false,
+    @"ssh-terminfo": bool = builtin.os.tag == .macos,
     path: bool = true,
 };
+
+test "SSH terminfo is enabled by default on macOS and supports opting out" {
+    const defaults: ShellIntegrationFeatures = .{};
+    try std.testing.expectEqual(builtin.os.tag == .macos, defaults.@"ssh-terminfo");
+    const disabled = try cli.args.parsePackedStruct(ShellIntegrationFeatures, "no-ssh-terminfo");
+    try std.testing.expect(!disabled.@"ssh-terminfo");
+}
 
 /// See vt-xt-checksum-extension
 pub const XtChecksumExtension = packed struct {

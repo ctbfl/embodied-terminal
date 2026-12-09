@@ -118,8 +118,9 @@ fi
 #
 # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration
 # feature flags into command options.
-if [[ "$GHOSTTY_SHELL_FEATURES" == *ssh-env* || "$GHOSTTY_SHELL_FEATURES" == *ssh-terminfo* ]] ||
-   [[ "$GHOSTTY_SHELL_FEATURES" == *ssh-mouse-cleanup* && $(builtin type -t ssh) == file ]]; then
+if [[ $(builtin type -t ssh) == file ]] &&
+   [[ "$GHOSTTY_SHELL_FEATURES" == *ssh-env* || "$GHOSTTY_SHELL_FEATURES" == *ssh-terminfo* ||
+      "$GHOSTTY_SHELL_FEATURES" == *ssh-mouse-cleanup* ]]; then
   function ssh() {
     builtin local -a flags
     flags=()
