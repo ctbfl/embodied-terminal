@@ -3,7 +3,15 @@ name: macOS build and test
 on:
   push:
     branches: ["**"]
+    paths-ignore:
+      - "README.md"
+      - "README.*.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "README.*.md"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
