@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct AboutView: View {
-    @Environment(\.openURL) var openURL
+    @Environment(\.openURL) private var openURL
 
-    private let githubURL = URL(string: "https://github.com/ghostty-org/ghostty")
-    private let docsURL = URL(string: "https://ghostty.org/docs")
+    private static let projectURL = URL(string: "https://github.com/ctbfl/embodied-terminal")!
+    private static let ghosttyDocsURL = URL(string: "https://ghostty.org/docs")!
+    private static let ghosttyRepoURL = URL(string: "https://github.com/ghostty-org/ghostty")!
 
     /// Read the commit from the bundle.
     private var build: String? { Bundle.main.infoDictionary?["CFBundleVersion"] as? String }
@@ -37,8 +38,7 @@ struct AboutView: View {
         var url: URL? {
             switch self {
             case .stable(let version):
-                let slug = version.replacingOccurrences(of: ".", with: "-")
-                return URL(string: "https://ghostty.org/docs/install/release-notes/\(slug)")
+                return AboutView.projectURL.appendingPathComponent("releases/tag/v\(version)")
             default:
                 return nil
             }
@@ -49,36 +49,13 @@ struct AboutView: View {
 
     private var copyright: String? { Bundle.main.infoDictionary?["NSHumanReadableCopyright"] as? String }
 
-    // This creates a background style similar to the Apple "About My Mac" Window
-    private struct VisualEffectBackground: NSViewRepresentable {
-        let material: NSVisualEffectView.Material
-        let blendingMode: NSVisualEffectView.BlendingMode
-        let isEmphasized: Bool
-
-        init(material: NSVisualEffectView.Material,
-             blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
-             isEmphasized: Bool = false) {
-            self.material = material
-            self.blendingMode = blendingMode
-            self.isEmphasized = isEmphasized
-        }
-
-        func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-            nsView.material = material
-            nsView.blendingMode = blendingMode
-            nsView.isEmphasized = isEmphasized
-        }
-
-        func makeNSView(context: Context) -> NSVisualEffectView {
-            let visualEffect = NSVisualEffectView()
-            visualEffect.autoresizingMask = [.width, .height]
-            return visualEffect
-        }
-    }
-
     var body: some View {
         VStack(alignment: .center) {
-            CyclingIconView()
+            Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                .resizable()
+                .scaledToFit()
+                .frame(width: 112, height: 112)
+                .accessibilityHidden(true)
 
             VStack(alignment: .center, spacing: 32) {
                 VStack(alignment: .center, spacing: 8) {
@@ -108,24 +85,27 @@ struct AboutView: View {
                     if let build {
                         PropertyRow(label: "Build", text: build)
                     }
-                    if let commit, commit != "",
-                       let url = githubURL?.appendingPathComponent("/commits/\(commit)") {
-                        PropertyRow(label: "Commit", text: commit, url: url)
+                    if let commit, !commit.isEmpty {
+                        PropertyRow(label: "Commit", text: commit,
+                                    url: Self.projectURL.appendingPathComponent("commit/\(commit)"))
                     }
                 }
                 .frame(maxWidth: .infinity)
 
-                HStack(spacing: 8) {
-                    if let url = docsURL {
-                        Button("Upstream Docs") {
-                            openURL(url)
-                        }
+                VStack(spacing: 8) {
+                    Button {
+                        openURL(Self.projectURL)
+                    } label: {
+                        Text("Embodied Terminal on GitHub")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color(red: 0.02, green: 0.36, blue: 0.74), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    if let url = githubURL {
-                        Button("Upstream GitHub") {
-                            openURL(url)
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    Link("Ghostty Docs", destination: Self.ghosttyDocsURL)
+                    Link("Ghostty on GitHub", destination: Self.ghosttyRepoURL)
                 }
 
                 if let copy = self.copyright {
@@ -143,7 +123,7 @@ struct AboutView: View {
         .padding(.top, 8)
         .padding(32)
         .frame(minWidth: 256)
-        .background(VisualEffectBackground(material: .underWindowBackground).ignoresSafeArea())
+        .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
     }
 
     private struct PropertyRow: View {

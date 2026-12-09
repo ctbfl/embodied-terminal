@@ -22,9 +22,6 @@
                 <rect key="frame" x="0.0" y="0.0" width="300" height="172"/>
                 <autoresizingMask key="autoresizingMask"/>
             </view>
-            <connections>
-                <outlet property="delegate" destination="-2" id="664-tL-baA"/>
-            </connections>
             <point key="canvasLocation" x="19" y="95"/>
         </window>
     </objects>
