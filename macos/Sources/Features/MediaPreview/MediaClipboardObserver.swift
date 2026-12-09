@@ -7,7 +7,7 @@ final class MediaClipboardObserver {
 
     private let pasteboard: NSPasteboard
     private var lastChange: Int?
-    private var lastTypes: [NSPasteboard.PasteboardType] = []
+    private var lastTypes: [NSPasteboard.PasteboardType]?
     private var waitingForContent = false
     private var timer: Timer?
 
@@ -17,13 +17,17 @@ final class MediaClipboardObserver {
 
     func start() {
         guard timer == nil else { return }
+        // Only record the revision already on the pasteboard when observation begins.
+        lastChange = pasteboard.changeCount
+        lastTypes = nil
+        waitingForContent = false
+
         let poller = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
         poller.tolerance = 0.02
         timer = poller
         RunLoop.main.add(poller, forMode: .common)
-        poll()
     }
 
     func stop() {
@@ -33,6 +37,7 @@ final class MediaClipboardObserver {
 
     func poll() {
         let revision = pasteboard.changeCount
+        guard revision != lastChange || lastTypes != nil else { return }
         let types = pasteboard.types ?? []
         let changed = revision != lastChange || types != lastTypes
         guard changed || waitingForContent else { return }
