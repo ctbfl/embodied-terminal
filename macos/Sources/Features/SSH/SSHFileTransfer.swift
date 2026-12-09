@@ -32,14 +32,13 @@ final class SSHFileTransfer: @unchecked Sendable {
     }
 
     func cancel() {
-        stateLock.withLock {
+        let running = stateLock.withLock { () -> Process? in
+            guard !cancelled else { return nil }
             cancelled = true
+            return process
         }
-        queue.async {
-            self.stateLock.withLock {
-                if let process = self.process, process.isRunning { process.terminate() }
-            }
-        }
+        // Interrupt the pipe read even when the transfer queue is blocked on a reply.
+        if let running, running.isRunning { running.terminate() }
     }
 
     func checkCancellation() throws {
@@ -47,15 +46,20 @@ final class SSHFileTransfer: @unchecked Sendable {
     }
 
     func perform<Value: Sendable>(
+        verifyForeground: Bool = true,
         _ operation: @escaping @Sendable (SFTPClient) throws -> Value
     ) async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
                     try self.checkCancellation()
-                    if self.client == nil { self.client = try self.connect() }
+                    if self.client == nil {
+                        guard verifyForeground else { throw SFTPClient.Failure.connection }
+                        self.client = try self.connect()
+                    }
                     guard let client = self.client else { throw SFTPClient.Failure.connection }
-                    if case let .pane(_, _, pid) = self.source {
+                    if verifyForeground, case let .pane(_, _, pid) = self.source {
                         try client.checkForegroundShell(pid: pid)
                     }
                     continuation.resume(returning: try operation(client))
@@ -139,8 +143,16 @@ final class SSHFileTransfer: @unchecked Sendable {
 /// SFTP v3 over the system OpenSSH client. Paths are protocol strings, including
 /// names with quotes, whitespace, or shell glob characters.
 final class SFTPClient {
+    struct ReadableFile: Sendable {
+        fileprivate let handle: Data
+        let size: Int64
+    }
+
+    static let rangeSize = 512 * 1024
+
     enum Failure: LocalizedError {
         case connection, timedOut, invalidResponse, invalidPath, listingTooLarge, unconfirmedDestination, fileTooLarge
+        case unreadableVideo, incompleteFile
         case status(UInt32, String)
         case ssh(String)
 
@@ -153,6 +165,8 @@ final class SFTPClient {
             case .listingTooLarge: "This directory has too many entries to complete. Enter the path directly."
             case .unconfirmedDestination: "The final SSH destination could not be confirmed."
             case .fileTooLarge: "This file is too large to preview."
+            case .unreadableVideo: "The remote video is empty or its size could not be determined."
+            case .incompleteFile: "The remote file changed or ended unexpectedly."
             case let .status(code, detail): "SFTP error \(code): \(detail)"
             case let .ssh(detail): detail
             }
@@ -160,7 +174,7 @@ final class SFTPClient {
     }
 
     private enum Message: UInt8 {
-        case initialize = 1, version, open, close, read, write, lstat, openDirectory = 11, readDirectory
+        case initialize = 1, version, open, close, read, write, lstat, fstat, openDirectory = 11, readDirectory
         case remove, realpath = 16, stat, rename, readlink
         case status = 101, handle, data, names, attributes
     }
@@ -198,9 +212,9 @@ final class SFTPClient {
             return data.subdata(in: offset..<(offset + count))
         }
 
-        mutating func permissions() throws -> UInt32 {
+        mutating func attributes() throws -> (size: UInt64?, mode: UInt32) {
             let flags = try getInt()
-            if flags & 1 != 0 { _ = try take(8) }
+            let size = flags & 1 != 0 ? try take(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } : nil
             if flags & 2 != 0 { _ = try take(8) }
             let mode = flags & 4 != 0 ? try getInt() : 0
             if flags & 8 != 0 { _ = try take(8) }
@@ -212,7 +226,7 @@ final class SFTPClient {
                     _ = try getBytes()
                 }
             }
-            return mode
+            return (size, mode)
         }
     }
 
@@ -257,7 +271,7 @@ final class SFTPClient {
 
     func checkDirectory(_ path: String) throws {
         var reply = try pathRequest(.stat, path: path, expecting: .attributes)
-        guard try reply.permissions() & 0o170000 == 0o040000 else { throw Failure.invalidPath }
+        guard try reply.attributes().mode & 0o170000 == 0o040000 else { throw Failure.invalidPath }
     }
 
     private func openForReading(_ path: String) throws -> Data {
@@ -270,18 +284,103 @@ final class SFTPClient {
     }
 
     private func read(handle: Data, offset: UInt64, length: UInt32) throws -> Data? {
+        let request = Self.readRequest(handle: handle, offset: offset, length: length)
+        do {
+            let reply = try exchange(.read, payload: request, expecting: .data)
+            return try Self.readBytes(reply, length: length)
+        } catch Failure.status(1, _) {
+            return nil
+        }
+    }
+
+    private static func readRequest(handle: Data, offset: UInt64, length: UInt32) -> Packet {
         var request = Packet()
         request.put(handle)
         request.put(offset)
         request.put(length)
+        return request
+    }
+
+    private static func readBytes(_ packet: Packet, length: UInt32) throws -> Data {
+        var packet = packet
+        let bytes = try packet.getBytes()
+        guard !bytes.isEmpty, bytes.count <= length else { throw Failure.invalidResponse }
+        return bytes
+    }
+
+    func openReadableFile(_ path: String) throws -> ReadableFile {
+        let handle = try openForReading(path)
         do {
-            var reply = try exchange(.read, payload: request, expecting: .data)
-            let bytes = try reply.getBytes()
-            guard !bytes.isEmpty, bytes.count <= length else { throw Failure.invalidResponse }
-            return bytes
-        } catch Failure.status(1, _) {
-            return nil
+            var request = Packet()
+            request.put(handle)
+            var reply = try exchange(.fstat, payload: request, expecting: .attributes)
+            let (size, mode) = try reply.attributes()
+            let kind = mode & 0o170000
+            guard kind == 0 || kind == 0o100000, let size, let length = Int64(exactly: size), length > 0 else {
+                throw Failure.unreadableVideo
+            }
+            return ReadableFile(handle: handle, size: length)
+        } catch {
+            try? close(handle)
+            throw error
         }
+    }
+
+    func close(_ file: ReadableFile) throws { try close(file.handle) }
+
+    /// Pipeline ordinary SFTP v3 reads so a byte range doesn't require one round trip per 32 KiB.
+    func readRange(_ file: ReadableFile, offset: Int64, length: Int) throws -> Data {
+        guard offset >= 0, offset < file.size, (1...Self.rangeSize).contains(length),
+              length <= file.size - offset else { throw Failure.invalidResponse }
+        let packetSize = 32 * 1024
+        var pending: [UInt32: Int] = [:]
+        var blocks = Array(repeating: Data(), count: (length + packetSize - 1) / packetSize)
+        for index in blocks.indices {
+            let start = index * packetSize
+            let count = UInt32(min(packetSize, length - start))
+            let payload = Self.readRequest(handle: file.handle, offset: UInt64(offset) + UInt64(start), length: count)
+            pending[try sendRequest(.read, payload: payload)] = index
+        }
+        while !pending.isEmpty {
+            let (type, received) = try receive()
+            var reply = received
+            guard let index = pending.removeValue(forKey: try reply.getInt()) else { throw Failure.invalidResponse }
+            let payload = try Self.checkedReply(type, reply, expecting: .data)
+            let expected = UInt32(min(packetSize, length - index * packetSize))
+            blocks[index] = try Self.readBytes(payload, length: expected)
+        }
+
+        var result = Data()
+        result.reserveCapacity(length)
+        for (index, block) in blocks.enumerated() {
+            let start = index * packetSize
+            let expected = min(packetSize, length - start)
+            result.append(block)
+            // A server may return less than requested even before EOF.
+            while result.count < start + expected {
+                let remaining = UInt32(start + expected - result.count)
+                guard let bytes = try read(handle: file.handle, offset: UInt64(offset) + UInt64(result.count), length: remaining)
+                else { throw Failure.incompleteFile }
+                result.append(bytes)
+            }
+        }
+        return result
+    }
+
+    func copy(_ file: ReadableFile, to url: URL, checkCancellation: () throws -> Void) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: url)
+        defer { try? output.close() }
+        var offset: Int64 = 0
+        while offset < file.size {
+            try checkCancellation()
+            let data = try readRange(file, offset: offset, length: Int(min(Int64(Self.rangeSize), file.size - offset)))
+            try output.write(contentsOf: data)
+            offset += Int64(data.count)
+        }
+        try output.close()
     }
 
     private func processFile(_ path: String) throws -> String? {
@@ -358,7 +457,7 @@ final class SFTPClient {
             for _ in 0..<count {
                 let name = String(data: try reply.getBytes(), encoding: .utf8)
                 _ = try reply.getBytes()
-                let mode = try reply.permissions() & 0o170000
+                let mode = try reply.attributes().mode & 0o170000
                 guard let name, name != ".", name != "..", !name.contains("/"),
                       name.rangeOfCharacter(from: .controlCharacters) == nil,
                       name.hasPrefix(prefix), prefix.hasPrefix(".") || !name.hasPrefix(".") else { continue }
@@ -447,14 +546,24 @@ final class SFTPClient {
     }
 
     private func exchange(_ type: Message, payload: Packet, expecting: Message) throws -> Packet {
+        let id = try sendRequest(type, payload: payload)
+        let (replyType, received) = try receive()
+        var reply = received
+        guard try reply.getInt() == id else { throw Failure.invalidResponse }
+        return try Self.checkedReply(replyType, reply, expecting: expecting)
+    }
+
+    private func sendRequest(_ type: Message, payload: Packet) throws -> UInt32 {
         sequence &+= 1
         var request = Packet()
         request.put(sequence)
         request.data.append(payload.data)
         try send(type, payload: request)
-        let (replyType, received) = try receive()
-        var reply = received
-        guard try reply.getInt() == sequence else { throw Failure.invalidResponse }
+        return sequence
+    }
+
+    private static func checkedReply(_ replyType: Message, _ packet: Packet, expecting: Message) throws -> Packet {
+        var reply = packet
         if replyType == .status {
             let code = try reply.getInt()
             if code != 0 {

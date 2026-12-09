@@ -73,6 +73,37 @@ struct SSHFileTransferTests {
         }
     }
 
+    @Test func readsNonSequentialRangesFromOneHandleAndCopiesTheWholeFile() throws {
+        try withSFTPServer { client, root in
+            let original = root.appendingPathComponent("clip [final].mp4")
+            let bytes = Data((0..<(SFTPClient.rangeSize + 41)).map { UInt8($0 % 251) })
+            try bytes.write(to: original)
+            let file = try client.openReadableFile(original.path)
+            defer { try? client.close(file) }
+            #expect(file.size == Int64(bytes.count))
+
+            // Replacing the path must not mix a new file into an existing stream.
+            try FileManager.default.moveItem(at: original, to: root.appendingPathComponent("previous.mp4"))
+            try Data(repeating: 0, count: bytes.count).write(to: original)
+            let tail = bytes.count - 77
+            #expect(try client.readRange(file, offset: Int64(tail), length: 77) == bytes.suffix(77))
+            #expect(try client.readRange(file, offset: 17, length: SFTPClient.rangeSize) ==
+                    bytes.subdata(in: 17..<(17 + SFTPClient.rangeSize)))
+
+            let copy = root.appendingPathComponent("copy.mp4")
+            try client.copy(file, to: copy, checkCancellation: {})
+            #expect(try Data(contentsOf: copy) == bytes)
+        }
+    }
+
+    @Test func videoRequestsResumeAtTheCurrentOffsetAndClampToEndOfFile() {
+        #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 20, currentOffset: 30, length: 15, toEnd: false) == 30..<35)
+        #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 98, currentOffset: 0, length: .max, toEnd: false) == 98..<100)
+        #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 20, currentOffset: 30, length: -1, toEnd: true) == 30..<100)
+        #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 100, currentOffset: 100, length: 9, toEnd: false) == 100..<100)
+        #expect(RemoteVideoStream.remainingRange(size: 100, requestedOffset: 101, currentOffset: 101, length: 9, toEnd: false) == nil)
+    }
+
     private func withSFTPServer(
         _ body: (SFTPClient, URL) throws -> Void
     ) throws {

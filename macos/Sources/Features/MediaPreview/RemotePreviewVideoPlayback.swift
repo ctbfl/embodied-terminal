@@ -6,12 +6,15 @@ final class RemotePreviewVideoPlayback {
     let view = AVPlayerView()
     var onError: ((String) -> Void)?
 
-    private var player: AVQueuePlayer?
+    private var player: AVPlayer?
     private var looper: AVPlayerLooper?
     private var asset: AVURLAsset?
+    private var stream: RemoteVideoStream?
     private var task: Task<Void, Never>?
     private var itemObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
+    private var rateObserver: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
     private var token = UUID()
 
     init() {
@@ -22,31 +25,68 @@ final class RemotePreviewVideoPlayback {
     }
 
     func play(file: URL) {
+        play(asset: AVURLAsset(url: file), stream: nil)
+    }
+
+    func play(stream: RemoteVideoStream) {
+        play(asset: stream.asset, stream: stream)
+    }
+
+    private func play(asset: AVURLAsset, stream: RemoteVideoStream?) {
         stop()
-        let asset = AVURLAsset(url: file)
         self.asset = asset
+        self.stream = stream
         let current = token
         task = Task { @MainActor [weak self] in
             do {
-                _ = try await asset.load(.duration)
+                let duration = try await asset.load(.duration)
                 guard let self, self.token == current, !Task.isCancelled else { return }
 
-                let player = AVQueuePlayer()
-                self.player = player
-                self.view.player = player
-                self.itemObserver = player.observe(\.currentItem, options: [.initial, .new]) { [weak self] player, _ in
-                    DispatchQueue.main.async {
-                        guard let self, self.token == current else { return }
-                        self.observe(player.currentItem, token: current)
-                    }
+                let item = AVPlayerItem(asset: asset)
+                if let stream {
+                    stream.configureReadAhead(duration: duration.seconds)
+                    self.playStreamingItem(item, stream: stream, token: current)
+                } else {
+                    self.playLocalItem(item, token: current)
                 }
-                self.looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: asset))
-                player.play()
             } catch {
                 guard let self, self.token == current, !Task.isCancelled else { return }
                 self.onError?(error.localizedDescription)
             }
         }
+    }
+
+    private func playLocalItem(_ item: AVPlayerItem, token current: UUID) {
+        let player = AVQueuePlayer()
+        self.player = player
+        view.player = player
+        itemObserver = player.observe(\.currentItem, options: [.initial, .new]) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self, self.token == current else { return }
+                self.observe(player.currentItem, token: current)
+            }
+        }
+        looper = AVPlayerLooper(player: player, templateItem: item)
+        player.play()
+    }
+
+    private func playStreamingItem(_ item: AVPlayerItem, stream: RemoteVideoStream, token current: UUID) {
+        item.preferredForwardBufferDuration = 3
+        // A single item avoids the duplicate reads from AVPlayerLooper's queued copies.
+        let player = AVPlayer(playerItem: item)
+        self.player = player
+        view.player = player
+        observe(item, token: current)
+        rateObserver = player.observe(\.timeControlStatus, options: .new) { player, _ in
+            stream.setPaused(player.timeControlStatus == .paused)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak player] _ in
+            player?.seek(to: .zero)
+            player?.play()
+        }
+        player.play()
     }
 
     private func observe(_ item: AVPlayerItem?, token current: UUID) {
@@ -64,13 +104,22 @@ final class RemotePreviewVideoPlayback {
         task = nil
         statusObserver = nil
         itemObserver = nil
+        rateObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         player?.pause()
         looper?.disableLooping()
-        player?.removeAllItems()
+        if let queue = player as? AVQueuePlayer {
+            queue.removeAllItems()
+        } else {
+            player?.replaceCurrentItem(with: nil)
+        }
         view.player = nil
         looper = nil
         player = nil
         asset?.cancelLoading()
         asset = nil
+        stream?.cancel()
+        stream = nil
     }
 }

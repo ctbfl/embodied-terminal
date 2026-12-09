@@ -4,6 +4,11 @@ import Quartz
 
 /// Cursor-anchored preview card. The compact card leaves focus with the source app.
 final class MediaPreviewPanel: NSPanel {
+    struct RemoteCopy {
+        let filename: String
+        let save: @Sendable (URL) async throws -> Void
+    }
+
     private static let compactSize = NSSize(width: 420, height: 260)
 
     private let filenameLabel = NSTextField(labelWithString: "")
@@ -14,6 +19,7 @@ final class MediaPreviewPanel: NSPanel {
     private let clickSurface = ExpandSurface()
     private var media: NSView?
     private var mediaFile: URL?
+    private var remoteCopy: RemoteCopy?
     private var supportsImageZoom = false
     private var imagePreview: RemotePreviewImageView?
     private var anchor = NSPoint.zero
@@ -126,8 +132,8 @@ final class MediaPreviewPanel: NSPanel {
         show(placeholder, expandable: false)
     }
 
-    func showMedia(_ view: NSView, file: URL? = nil, supportsImageZoom: Bool = false) {
-        show(view, expandable: true, file: file, supportsImageZoom: supportsImageZoom)
+    func showMedia(_ view: NSView, file: URL? = nil, supportsImageZoom: Bool = false, remoteCopy: RemoteCopy? = nil) {
+        show(view, expandable: true, file: file, supportsImageZoom: supportsImageZoom, remoteCopy: remoteCopy)
     }
 
     func clearMedia() {
@@ -135,6 +141,7 @@ final class MediaPreviewPanel: NSPanel {
         for view in body.subviews where view !== clickSurface { view.removeFromSuperview() }
         media = nil
         mediaFile = nil
+        remoteCopy = nil
         imagePreview = nil
         supportsImageZoom = false
         updateControls()
@@ -158,10 +165,13 @@ final class MediaPreviewPanel: NSPanel {
 
     @objc private func closePreview() { close() }
 
-    private func show(_ view: NSView, expandable: Bool, file: URL? = nil, supportsImageZoom: Bool = false) {
+    private func show(
+        _ view: NSView, expandable: Bool, file: URL? = nil, supportsImageZoom: Bool = false, remoteCopy: RemoteCopy? = nil
+    ) {
         clearMedia()
         if expandable { media = view }
         mediaFile = file
+        self.remoteCopy = remoteCopy
         self.supportsImageZoom = supportsImageZoom
         body.addSubview(view, positioned: .below, relativeTo: clickSurface)
         fillBody(with: view)
@@ -185,7 +195,7 @@ final class MediaPreviewPanel: NSPanel {
         expandButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: action)
         expandButton.toolTip = action
         expandButton.isEnabled = media != nil
-        downloadButton.isHidden = !expanded || mediaFile == nil
+        downloadButton.isHidden = !expanded || (mediaFile == nil && remoteCopy == nil)
         clickSurface.isHidden = expanded || media == nil
         (media as? AVPlayerView)?.controlsStyle = expanded ? .floating : .none
     }
@@ -210,7 +220,25 @@ final class MediaPreviewPanel: NSPanel {
     }
 
     @objc private func saveMedia() {
-        guard expanded, attachedSheet == nil, let mediaFile else { return }
+        guard expanded, attachedSheet == nil else { return }
+        if let remoteCopy {
+            chooseCopyDestination(filename: remoteCopy.filename) { [weak self] destination in
+                guard let destination else { return }
+                Task {
+                    do {
+                        try await remoteCopy.save(destination)
+                    } catch {
+                        if let self, self.isVisible {
+                            NSAlert(error: error).beginSheetModal(for: self, completionHandler: nil)
+                        } else {
+                            NSApp.presentError(error)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        guard let mediaFile else { return }
         let input: FileHandle
         do {
             // The open handle preserves the original bytes if another preview
@@ -221,12 +249,8 @@ final class MediaPreviewPanel: NSPanel {
             return
         }
 
-        let picker = NSSavePanel()
-        picker.nameFieldStringValue = mediaFile.lastPathComponent
-        picker.canCreateDirectories = true
-        picker.prompt = "Save"
-        picker.beginSheetModal(for: self) { [weak self] response in
-            guard response == .OK, let destination = picker.url else {
+        chooseCopyDestination(filename: mediaFile.lastPathComponent) { [weak self] destination in
+            guard let destination else {
                 try? input.close()
                 return
             }
@@ -258,19 +282,35 @@ final class MediaPreviewPanel: NSPanel {
         }
     }
 
+    private func chooseCopyDestination(filename: String, completion: @escaping (URL?) -> Void) {
+        let picker = NSSavePanel()
+        picker.nameFieldStringValue = filename
+        picker.canCreateDirectories = true
+        picker.prompt = "Save"
+        picker.beginSheetModal(for: self) { response in
+            completion(response == .OK ? picker.url : nil)
+        }
+    }
+
     nonisolated static func saveCopy(from input: FileHandle, to destination: URL) throws {
+        try saveCopy(to: destination) { copy in
+            guard FileManager.default.createFile(atPath: copy.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+            let output = try FileHandle(forWritingTo: copy)
+            defer { try? output.close() }
+            while let bytes = try input.read(upToCount: 256 * 1024), !bytes.isEmpty {
+                try output.write(contentsOf: bytes)
+            }
+            try output.close()
+        }
+    }
+
+    nonisolated static func saveCopy(to destination: URL, write: (URL) throws -> Void) throws {
         let manager = FileManager.default
         let staging = try manager.url(
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         defer { try? manager.removeItem(at: staging) }
         let copy = staging.appendingPathComponent(destination.lastPathComponent)
-        guard manager.createFile(atPath: copy.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        let output = try FileHandle(forWritingTo: copy)
-        defer { try? output.close() }
-        while let bytes = try input.read(upToCount: 256 * 1024), !bytes.isEmpty {
-            try output.write(contentsOf: bytes)
-        }
-        try output.close()
+        try write(copy)
 
         if manager.fileExists(atPath: destination.path) {
             _ = try manager.replaceItemAt(destination, withItemAt: copy, options: .usingNewMetadataOnly)

@@ -141,8 +141,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         resetTransfer()
         let filename = (path as NSString).lastPathComponent
         let destination = source.displayName
-        panel.showMessage("Downloading from \(destination)…")
+        let isVideo = Self.videoExtensions.contains((path as NSString).pathExtension.lowercased())
+        panel.showMessage(isVideo ? "Opening video from \(destination)…" : "Downloading from \(destination)…")
         panel.begin(filename: filename, destination: destination, fallbackScreen: window?.screen)
+        if isVideo {
+            openRemoteVideo(path, source: source, filename: filename, in: panel)
+            return
+        }
 
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("embodied-preview-\(UUID().uuidString)", isDirectory: true)
@@ -179,6 +184,47 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
     }
 
+    private func openRemoteVideo(_ path: String, source: SSHFileTransfer.Source, filename: String, in panel: MediaPreviewPanel) {
+        let transfer = SSHFileTransfer(source: source)
+        self.transfer = transfer
+        monitor = Task { [weak self, weak panel] in
+            do {
+                let file = try await transfer.perform { try $0.openReadableFile(path) }
+                guard let self, let panel, !Task.isCancelled else {
+                    transfer.cancel()
+                    return
+                }
+                self.transfer = nil
+                self.monitor = nil
+                let stream = RemoteVideoStream(transfer: transfer, file: file, path: path)
+                let playback = self.makeVideoPlayback()
+                let copy = MediaPreviewPanel.RemoteCopy(filename: filename) { destination in
+                    try await Self.saveRemoteVideo(path, source: source, to: destination)
+                }
+                panel.showMedia(playback.view, remoteCopy: copy)
+                playback.play(stream: stream)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.fail("Could not open the remote video. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private nonisolated static func saveRemoteVideo(_ path: String, source: SSHFileTransfer.Source, to destination: URL)
+        async throws {
+        let transfer = SSHFileTransfer(source: source)
+        defer { transfer.cancel() }
+        try await transfer.perform { client in
+            let file = try client.openReadableFile(path)
+            defer { try? client.close(file) }
+            try MediaPreviewPanel.saveCopy(to: destination) { copy in
+                try client.copy(file, to: copy, checkCancellation: transfer.checkCancellation)
+            }
+        }
+    }
+
     func showUnconfirmed(path: String, relativeTo window: NSWindow?) {
         let panel = makePanel()
         resetTransfer()
@@ -208,9 +254,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             return
         }
         if Self.videoExtensions.contains(fileExtension) {
-            let video = RemotePreviewVideoPlayback()
-            self.video = video
-            video.onError = { [weak self] error in self?.fail(error) }
+            let video = makeVideoPlayback()
             panel.showMedia(video.view, file: file)
             video.play(file: file)
             Self.logger.notice("Starting native video preview")
@@ -224,6 +268,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         panel.showMedia(preview, file: file, supportsImageZoom: Self.imageExtensions.contains(file.pathExtension.lowercased()))
         preview.previewItem = file as NSURL
         Self.logger.notice("Remote media is ready in Quick Look")
+    }
+
+    private func makeVideoPlayback() -> RemotePreviewVideoPlayback {
+        let playback = RemotePreviewVideoPlayback()
+        playback.onError = { [weak self] error in self?.fail(error) }
+        video = playback
+        return playback
     }
 
     private func presentMarkdown(_ file: URL, in panel: MediaPreviewPanel) {
