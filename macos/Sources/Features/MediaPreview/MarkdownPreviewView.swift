@@ -4,10 +4,12 @@ import AppKit
 enum MarkdownPreviewView {
     static func make(document: MarkdownPreviewDocument) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
-        scroll.drawsBackground = false
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
         scroll.autohidesScrollers = true
         guard let textView = scroll.documentView as? NSTextView else { return scroll }
-        textView.drawsBackground = false
+        textView.drawsBackground = true
+        textView.backgroundColor = .textBackgroundColor
         textView.isEditable = false
         textView.isSelectable = true
         textView.textContainerInset = CGSize(width: 14, height: 10)
@@ -49,7 +51,8 @@ enum MarkdownPreviewView {
                     result.append(formula)
                 } else {
                     result.append(NSAttributedString(string: "\\[\n" + latex + "\n\\]",
-                        attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)]))
+                        attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                                     .foregroundColor: NSColor.textColor]))
                 }
                 endsWithNewline = false
                 continue
@@ -88,7 +91,6 @@ enum MarkdownPreviewView {
         paragraph.lineSpacing = 2
         paragraph.paragraphSpacing = 6
         var font = NSFont.systemFont(ofSize: 14)
-        var color = NSColor.labelColor
 
         switch kind {
         case let .header(level):
@@ -109,7 +111,6 @@ enum MarkdownPreviewView {
             case .blockQuote:
                 paragraph.headIndent += 12
                 paragraph.firstLineHeadIndent += 12
-                color = .secondaryLabelColor
             case .orderedList, .unorderedList:
                 paragraph.headIndent += 18
                 paragraph.firstLineHeadIndent += 8
@@ -125,7 +126,9 @@ enum MarkdownPreviewView {
         if inline?.contains(.stronglyEmphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
         if inline?.contains(.emphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
 
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        var attributes: [NSAttributedString.Key: Any] = [.font: font,
+                                                         .foregroundColor: NSColor.textColor,
+                                                         .paragraphStyle: paragraph]
         if inline?.contains(.strikethrough) == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if inline?.contains(.code) == true { attributes[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.08) }
         if let link, let scheme = link.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) {

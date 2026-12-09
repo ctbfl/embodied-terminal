@@ -20,6 +20,15 @@ struct MarkdownPreviewTests {
         #expect(image.size.height > 10)
     }
 
+    @MainActor @Test func formulaInkAdaptsWhenTheSameImageIsReused() throws {
+        let image = try MathPreview.image(for: "x^2", fontSize: 28)
+        let light = try #require(NSAppearance(named: .aqua))
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        #expect(try Self.formulaInk(in: image, under: light) < 0.15)
+        #expect(try Self.formulaInk(in: image, under: dark) > 0.85)
+        #expect(try Self.formulaInk(in: image, under: light) < 0.15)
+    }
+
     @Test(arguments: [#"\[ \]"#, #"\[ x"#, #"\[x\] and \[y\]"#, #"Text \[x\]"#])
     func ignoresIncompleteOrMixedClipboardText(_ text: String) {
         #expect(MathPreview.displayBody(from: text) == nil)
@@ -31,11 +40,37 @@ struct MarkdownPreviewTests {
         #expect(document.formulas.count == 1)
         let view = MarkdownPreviewView.make(document: document)
         let textView = try #require(view.documentView as? NSTextView)
+        #expect(view.drawsBackground && textView.drawsBackground)
+        #expect(view.backgroundColor == .textBackgroundColor && textView.backgroundColor == .textBackgroundColor)
         let text = try #require(textView.textStorage)
         #expect(text.string == "Results\nObservation\n\u{FFFC}\n•  Next run")
         let position = (text.string as NSString).range(of: "\u{FFFC}").location
         let attachment = try #require(text.attribute(.attachment, at: position, effectiveRange: nil) as? NSTextAttachment)
-        #expect(attachment.image != nil)
+        let image = try #require(attachment.image)
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        #expect(try Self.formulaInk(in: image, under: dark) > 0.85)
+    }
+
+    @MainActor private static func formulaInk(in image: NSImage, under appearance: NSAppearance) throws -> CGFloat {
+        let width = Int(ceil(image.size.width))
+        let height = Int(ceil(image.size.height))
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+        }
+        for y in 0..<height {
+            for x in 0..<width {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), pixel.alphaComponent > 0.95 else { continue }
+                return pixel.redComponent
+            }
+        }
+        throw CocoaError(.fileReadCorruptFile)
     }
 
     @Test func preservesCodeAndExtractsOnlyDisplayMath() throws {

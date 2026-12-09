@@ -110,7 +110,14 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         do {
             let imageView = NSImageView(image: try MathPreview.image(for: latex, fontSize: 28))
             imageView.imageScaling = .scaleProportionallyDown
-            panel.showMedia(imageView)
+            let container = NSBox()
+            container.boxType = .custom
+            container.borderWidth = 0
+            container.isTransparent = false
+            container.fillColor = .textBackgroundColor
+            container.contentViewMargins = NSSize(width: 12, height: 12)
+            container.contentView = imageView
+            panel.showMedia(container)
         } catch {
             fail("Could not render the formula. \(error.localizedDescription)")
         }
