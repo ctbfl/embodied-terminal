@@ -210,6 +210,17 @@ extension Ghostty {
         // should suppress the matching mouse-up from being reported.
         private var suppressNextLeftMouseUp: Bool = false
 
+        private struct MediaLinkPress {
+            let file: URL
+            let location: NSPoint
+            var dragged = false
+
+            func contains(_ point: NSPoint) -> Bool {
+                hypot(point.x - location.x, point.y - location.y) <= 4
+            }
+        }
+        private var mediaLinkPress: MediaLinkPress?
+
         // A small delay that is introduced before a title change to avoid flickers
         private var titleChangeTimer: Timer?
 
@@ -719,6 +730,7 @@ extension Ghostty {
             // get forwarded to the terminal as a mouse click.
             if NSApp.isActive && window.isKeyWindow {
                 window.makeFirstResponder(self)
+                if mediaHyperlink(at: event) != nil { return event }
                 suppressNextLeftMouseUp = true
                 return nil
             }
@@ -925,8 +937,28 @@ extension Ghostty {
             setSurfaceSize(width: UInt32(scaledSize.width), height: UInt32(scaledSize.height))
         }
 
+        private func mediaHyperlink(at event: NSEvent) -> URL? {
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let position = convert(event.locationInWindow, from: nil)
+            guard modifiers.isEmpty || modifiers == .command, bounds.contains(position),
+                  let target = surfaceModel?.osc8URL(atX: position.x, y: bounds.maxY - position.y) else { return nil }
+            let rules = (NSApp.delegate as? AppDelegate)?.filePreviewRules ?? FilePreviewRules()
+            return MediaFilePreview.mediaLinkURL(from: target, rules: rules)
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            if let event, event.type == .leftMouseDown, mediaHyperlink(at: event) != nil { return true }
+            return super.acceptsFirstMouse(for: event)
+        }
+
         override func mouseDown(with event: NSEvent) {
             guard let surface = self.surface else { return }
+            mediaLinkPress = nil
+            if let file = mediaHyperlink(at: event) {
+                mediaLinkPress = MediaLinkPress(file: file, location: event.locationInWindow)
+                return
+            }
+            if event.modifierFlags.contains(.command) { reportMousePosition(with: event) }
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
         }
@@ -942,8 +974,19 @@ extension Ghostty {
             // Always reset our pressure when the mouse goes up
             prevPressureStage = 0
 
+            if let press = mediaLinkPress {
+                mediaLinkPress = nil
+                guard !press.dragged, press.contains(event.locationInWindow),
+                      mediaHyperlink(at: event) == press.file, let window,
+                      let delegate = NSApp.delegate as? AppDelegate else { return }
+                let anchor = window.convertPoint(toScreen: event.locationInWindow)
+                delegate.previewMediaHyperlink(press.file, from: self, anchoredAt: anchor)
+                return
+            }
+
             // If we have an active surface, report the event
             guard let surface = self.surface else { return }
+            if event.modifierFlags.contains(.command) { reportMousePosition(with: event) }
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods)
 
@@ -1043,7 +1086,7 @@ extension Ghostty {
             surfaceModel.sendMousePos(mouseEvent)
         }
 
-        override func mouseMoved(with event: NSEvent) {
+        private func reportMousePosition(with event: NSEvent) {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
 
@@ -1056,7 +1099,10 @@ extension Ghostty {
                 mods: .init(nsFlags: event.modifierFlags)
             )
             surfaceModel.sendMousePos(mouseEvent)
+        }
 
+        override func mouseMoved(with event: NSEvent) {
+            reportMousePosition(with: event)
             // Handle focus-follows-mouse
             if let window,
                let controller = window.windowController as? BaseTerminalController,
@@ -1069,6 +1115,10 @@ extension Ghostty {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            if let press = mediaLinkPress {
+                if !press.contains(event.locationInWindow) { mediaLinkPress?.dragged = true }
+                return
+            }
             self.mouseMoved(with: event)
         }
 

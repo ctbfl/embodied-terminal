@@ -4463,7 +4463,7 @@ fn linkAtPos(
 
     // If we have the proper modifiers set then we can check for OSC8 links.
     if (self.config.link_osc8 and
-        mouse_mods.equal(input.ctrlOrSuper(.{})))
+        mouse_mods.binding().equal(input.ctrlOrSuper(.{})))
     hyperlink: {
         const rac = mouse_pin.rowAndCell();
         const cell = rac.cell;
@@ -4598,6 +4598,21 @@ fn openUrl(
         action.kind,
         action.url,
     );
+}
+
+/// Copy the OSC 8 destination at a surface position in pixels. The copy
+/// remains valid if the terminal output is redrawn after the read.
+pub fn copyOSC8URLAtPos(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?[:0]const u8 {
+    if (!self.config.link_osc8) return null;
+    if (pos.x >= @as(f32, @floatFromInt(self.size.screen.width)) or
+        pos.y >= @as(f32, @floatFromInt(self.size.screen.height))) return null;
+    const point = self.posToViewport(pos.x, pos.y);
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    const screen = self.renderer_state.terminal.screens.active;
+    const pin = screen.pages.pin(.{ .viewport = point }) orelse return null;
+    const uri = self.osc8URI(pin) orelse return null;
+    return try alloc.dupeSentinel(u8, uri, 0);
 }
 
 /// Return the URI for an OSC8 hyperlink at the given position or null

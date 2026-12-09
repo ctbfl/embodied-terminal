@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import Darwin
 
-/// Connects the clipboard preference and the currently active terminal to media preview.
+/// Connects clipboard and terminal link actions to media preview.
 @MainActor
 final class MediaPreviewCoordinator {
     let settings = RemotePreviewSettings()
@@ -26,6 +26,30 @@ final class MediaPreviewCoordinator {
 
     func windowDidBecomeKey(_ window: NSWindow?) {
         if window?.windowController is BaseTerminalController { lastTerminalWindow = window }
+    }
+
+    func previewHyperlink(_ file: URL, from surface: Ghostty.SurfaceView, anchoredAt anchor: NSPoint) {
+        let rules = settings.fileRules
+        guard let renderer = rules.renderer(forPath: file.path), renderer != .hidden else { return }
+        if surface.sshSession.hasForegroundSession {
+            guard let target = surface.sshSession.uploadTarget else { return }
+            MediaFilePreview.shared.show(path: file.path, source: target.source, renderer: renderer,
+                                         relativeTo: surface.window, anchoredAt: anchor)
+            return
+        }
+
+        let preview = MediaFilePreview.shared
+        switch UntrustedURL(file.absoluteString).decision {
+        case .allow(let localFile):
+            if !preview.showLocal(localFile, relativeTo: surface.window, anchoredAt: anchor, rules: rules) {
+                preview.showLocalError(file, message: "The target format cannot be previewed.",
+                                       relativeTo: surface.window, anchoredAt: anchor)
+            }
+        case .deny(let reason):
+            preview.showLocalError(file, message: reason.message, relativeTo: surface.window, anchoredAt: anchor)
+        case .confirm:
+            assertionFailure("Expected a file URL for media preview")
+        }
     }
 
     private func previewClipboardMedia(text: String?, files: [URL]) {

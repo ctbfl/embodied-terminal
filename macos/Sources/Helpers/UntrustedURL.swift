@@ -106,6 +106,10 @@ struct UntrustedURL: Equatable {
         value.unicodeScalars.contains(where: isUnsafeCharacter)
     }
 
+    static func hasUnsafeFileExtension(_ url: URL) -> Bool {
+        unsafePathExtensions.contains(url.pathExtension.lowercased())
+    }
+
     /// A single-line representation of the effective target. Paths are
     /// standardized before display so traversal and repeated separators cannot
     /// cause the visible and opened targets to differ.
@@ -196,7 +200,7 @@ private extension UntrustedURL {
     ) -> Bool {
         // Launch Services uses extensions when choosing a handler. Block known
         // executable containers even when their POSIX executable bit is clear.
-        if unsafePathExtensions.contains(url.pathExtension.lowercased()) {
+        if hasUnsafeFileExtension(url) {
             return true
         }
 

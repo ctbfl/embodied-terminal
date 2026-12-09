@@ -2144,6 +2144,18 @@ pub const CAPI = struct {
         return surface.core_surface.mouseCaptured();
     }
 
+    /// Read the OSC 8 destination at a surface position in points, measured
+    /// from the top-left. The caller frees the result with ghostty_string_free.
+    export fn ghostty_surface_osc8_url_at(surface: *Surface, x: f64, y: f64) String {
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or x < 0 or y < 0) return .empty;
+        const pos = surface.cursorPosToPixels(.{ .x = @floatCast(x), .y = @floatCast(y) }) catch return .empty;
+        const url = surface.core_surface.copyOSC8URLAtPos(surface.app.core_app.alloc, pos) catch |err| {
+            log.err("error copying OSC 8 destination err={}", .{err});
+            return .empty;
+        };
+        return .fromSlice(url orelse return .empty);
+    }
+
     /// Tell the surface that it needs to schedule a render
     export fn ghostty_surface_mouse_button(
         surface: *Surface,

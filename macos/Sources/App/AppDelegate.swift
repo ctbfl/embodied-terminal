@@ -1003,6 +1003,13 @@ class AppDelegate: NSObject,
         UserDefaults.ghostty.set(input.global, forKey: "SecureInput")
     }
 
+    @MainActor
+    func previewMediaHyperlink(_ file: URL, from surface: Ghostty.SurfaceView, anchoredAt anchor: NSPoint) {
+        mediaPreview.previewHyperlink(file, from: surface, anchoredAt: anchor)
+    }
+
+    @MainActor var filePreviewRules: FilePreviewRules { mediaPreview.settings.fileRules }
+
     // MARK: - IB Actions
 
     @MainActor @IBAction func showSettings(_ sender: Any?) {

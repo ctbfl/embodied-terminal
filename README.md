@@ -28,6 +28,8 @@ With Embodied Terminal, you copy the path and the file opens next to your cursor
 
 Select a path in a local or SSH pane and press <kbd>⌘</kbd><kbd>C</kbd>. The file opens in a small preview card, and keyboard focus stays in the terminal.
 
+Click an OSC 8 `file://` link to preview a supported file.
+
 | Type | Formats |
 | --- | --- |
 | Video | MP4, MOV, M4V |

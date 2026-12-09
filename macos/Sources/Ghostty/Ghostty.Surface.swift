@@ -174,6 +174,13 @@ extension Ghostty {
                 event.mods.cMods)
         }
 
+        @MainActor
+        func osc8URL(atX x: Double, y: Double) -> String? {
+            let value = ghostty_surface_osc8_url_at(surface, x, y)
+            guard value.ptr != nil else { return nil }
+            return AllocatedString(value).string
+        }
+
         /// Send a mouse scroll event to the terminal.
         ///
         /// This sends scroll wheel input to the terminal with delta values for both

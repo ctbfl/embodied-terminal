@@ -87,6 +87,24 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         return file
     }
 
+    nonisolated static func mediaLinkURL(from target: String, rules: FilePreviewRules = .init()) -> URL? {
+        guard !UntrustedURL.containsUnsafeCharacters(target),
+              var components = URLComponents(string: target),
+              components.scheme?.lowercased() == "file",
+              components.path.hasPrefix("/"),
+              !UntrustedURL.containsUnsafeCharacters(components.path) else { return nil }
+
+        // A terminal link can include a document location. Preview the underlying file.
+        components.fragment = nil
+        let path = components.percentEncodedPath
+        if let location = path.range(of: #":[0-9]+(?::[0-9]+)?\z"#, options: .regularExpression) {
+            components.percentEncodedPath = String(path[..<location.lowerBound])
+        }
+        guard let file = components.url, !UntrustedURL.hasUnsafeFileExtension(file),
+              renderer(forLocalFile: file, rules: rules) != nil else { return nil }
+        return file
+    }
+
     nonisolated static func localURL(from selection: String, workingDirectory: String?, rules: FilePreviewRules = .init()) -> URL? {
         if let file = explicitLocalURL(from: selection, rules: rules) { return file }
         guard let path = copiedPath(from: selection), rules.renderer(forPath: path) != nil else { return nil }

@@ -25,6 +25,27 @@ struct RemoteFilePreviewTests {
         #expect(MediaFilePreview.localURL(from: "~/plot.png", workingDirectory: nil)?.lastPathComponent == "plot.png")
     }
 
+    @Test func previewsFileLinksWithEscapedPathsAndDocumentLocations() {
+        #expect(MediaFilePreview.mediaLinkURL(from: "file:///tmp/my%20plot.png")?.path == "/tmp/my plot.png")
+        #expect(MediaFilePreview.mediaLinkURL(from: "file:///tmp/report.md#L12")?.path == "/tmp/report.md")
+        #expect(MediaFilePreview.mediaLinkURL(from: "file://localhost/tmp/report.md:12:4")?.path == "/tmp/report.md")
+        #expect(MediaFilePreview.mediaLinkURL(from: "file:///tmp/robot%20%231.mp4")?.path == "/tmp/robot #1.mp4")
+    }
+
+    @Test(arguments: [
+        "https://example.org/plot.png",
+        "file://server.example.org/tmp/plot.png",
+        "file:plot.png",
+        "file:///tmp/report.md?raw=true",
+        "file:///tmp/report%0A.md",
+        "file:///tmp/report%E2%80%AE.md",
+        "file:///tmp/payload.command:12",
+        "file:///tmp/report.md%3A12",
+    ])
+    func rejectsUnsupportedOrUnsafeMediaLinks(_ target: String) {
+        #expect(MediaFilePreview.mediaLinkURL(from: target) == nil)
+    }
+
     @MainActor @Test func automaticPreviewDefaultsToEnabledAndRemembersOptOut() throws {
         let suite = "media-preview-settings-test-\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))
