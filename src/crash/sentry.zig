@@ -56,7 +56,7 @@ pub threadlocal var thread_state: ?ThreadState = null;
 /// crash reports and logs, but we only store them locally (see Transport).
 /// It is up to the user to grab the logs and manually send them to us
 /// (or to their own Sentry instance) if they want to.
-pub fn init(gpa: Allocator, environ_map: std.process.Environ.Map) !void {
+pub fn init(gpa: Allocator, environ_map: std.process.Environ.Map, debug_logging: bool) !void {
     if (comptime !build_options.sentry) {
         var map = environ_map;
         map.deinit();
@@ -86,7 +86,7 @@ pub fn init(gpa: Allocator, environ_map: std.process.Environ.Map) !void {
     const thr = std.Thread.spawn(
         .{},
         initThread,
-        .{ gpa, environ_map },
+        .{ gpa, environ_map, debug_logging },
     ) catch |err| {
         var map = environ_map;
         map.deinit();
@@ -102,7 +102,7 @@ pub fn init(gpa: Allocator, environ_map: std.process.Environ.Map) !void {
     init_thread = thr;
 }
 
-fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
+fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map, debug_logging: bool) !void {
     var environ_map = environ_map_;
     defer environ_map.deinit();
 
@@ -169,7 +169,7 @@ fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
 
     if (comptime builtin.mode == .debug) {
         // Debug logging for Sentry
-        sentry.c.sentry_options_set_debug(opts, @intFromBool(true));
+        sentry.c.sentry_options_set_debug(opts, @intFromBool(debug_logging));
     }
 
     // Initialize

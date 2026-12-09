@@ -149,8 +149,8 @@ pub const Options = struct {
 ///      are cached (see `ghostty +ssh-cache`), so later connections to the
 ///      same host skip this step. The install and login share a connection.
 ///
-/// When either flag is enabled, `+ssh` also sets `TERM` for the remote
-/// session:
+/// When the local terminal advertises `xterm-ghostty`, either flag also
+/// enables adapting `TERM` for the remote terminal session:
 ///
 ///   * `xterm-ghostty` if the terminfo entry was just installed, or if the
 ///     host is already in the cache.
@@ -168,8 +168,8 @@ pub const Options = struct {
 /// working. `ssh` only uses the first `SetEnv` it finds, so a `SetEnv` on
 /// the command line would quietly replace yours.
 ///
-/// When both flags are disabled, `+ssh` leaves `TERM` alone and runs
-/// `ssh` with your environment unchanged.
+/// Other terminal types, including a user-configured `term` or one supplied
+/// by a terminal multiplexer, are passed through to SSH.
 ///
 /// Flags:
 ///
@@ -300,8 +300,13 @@ fn runInner(
         }
     }
 
+    const inherited_term: ?[]const u8 = global.environ().getAlloc(alloc, "TERM") catch |err| switch (err) {
+        error.EnvironmentVariableMissing => null,
+        else => return err,
+    };
+    const adapt_term = shouldAdaptTerminalType(inherited_term);
     const login = if (interactive and !opts.reconnect) ssh_session.transferInvocation(opts._ssh_args.items) else null;
-    const invocation = if (opts.terminfo) ssh_session.splitInvocation(opts._ssh_args.items) else null;
+    const invocation = if (adapt_term and opts.terminfo) ssh_session.splitInvocation(opts._ssh_args.items) else null;
     const config = if (invocation != null or (login != null and ssh_session.isEnabled()))
         sshConfig(alloc, opts.ssh, opts._ssh_args.items)
     else
@@ -366,7 +371,7 @@ fn runInner(
 
     // OpenSSH sends TERM whenever a remote PTY is allocated. Set it in
     // the client environment to preserve any user SetEnv directives.
-    var environ_map: ?std.process.Environ.Map = if (opts.@"forward-env" or terminfo_login != null)
+    var environ_map: ?std.process.Environ.Map = if (adapt_term and (opts.@"forward-env" or terminfo_login != null))
         try global.environMap()
     else
         null;
@@ -779,6 +784,19 @@ fn childExec(
         .signal => |sig| @as(u8, 128) + @as(u8, @intCast(@min(@backingInt(sig), 127))),
         .stopped, .unknown => 1,
     };
+}
+
+fn shouldAdaptTerminalType(term: ?[]const u8) bool {
+    return std.mem.eql(u8, term orelse "xterm-ghostty", "xterm-ghostty");
+}
+
+test "SSH preserves explicitly configured terminal types" {
+    const testing = std.testing;
+    try testing.expect(shouldAdaptTerminalType(null));
+    try testing.expect(shouldAdaptTerminalType("xterm-ghostty"));
+    try testing.expect(!shouldAdaptTerminalType("xterm-256color"));
+    try testing.expect(!shouldAdaptTerminalType("tmux-256color"));
+    try testing.expect(!shouldAdaptTerminalType("screen-256color"));
 }
 
 fn parseTestArgs(alloc: Allocator, opts: *Options, line: []const u8) !void {

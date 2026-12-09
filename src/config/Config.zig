@@ -55,6 +55,7 @@ const terminal = struct {
 };
 
 const log = std.log.scoped(.config);
+const default_term = "xterm-256color";
 
 /// Used on Unixes for some defaults.
 const c = @import("posix_c");
@@ -2970,7 +2971,8 @@ keybind: Keybinds = .{},
 ///     installations are cached locally to avoid repeat installations.
 ///     If desired, the `+ssh-cache` CLI action can be used to manage the installation
 ///     cache manually using various arguments.
-///     Enabled by default on macOS. Use `no-ssh-terminfo` to disable it.
+///     Disabled by default. To opt in, set `term = xterm-ghostty` and include
+///     `ssh-terminfo` in `shell-integration-features`.
 ///     (Available since: 1.2.0)
 ///
 ///   * `ssh-mouse-cleanup` - Reset interactive terminal input modes if SSH
@@ -3929,13 +3931,10 @@ else
 /// Available since Ghostty 1.2.0.
 @"faint-opacity": f64 = 0.5,
 
-/// This will be used to set the `TERM` environment variable.
-/// HACK: We set this with an `xterm` prefix because vim uses that to enable key
-/// protocols (specifically this will enable `modifyOtherKeys`), among other
-/// features. An option exists in vim to modify this: `:set
-/// keyprotocol=ghostty:kitty`, however a bug in the implementation prevents it
-/// from working properly. https://github.com/vim/vim/pull/13211 fixes this.
-term: []const u8 = "xterm-ghostty",
+/// Sets the `TERM` environment variable. The default is `xterm-256color`
+/// for compatibility with remote hosts. Set `xterm-ghostty` to use Ghostty's
+/// own terminfo entry.
+term: []const u8 = default_term,
 
 /// String to send when we receive `ENQ` (`0x05`) from the command that we are
 /// running. Defaults to an empty string if not set.
@@ -4795,10 +4794,9 @@ pub fn finalize(self: *Config) !void {
         }
     }
 
-    // Prevent setting TERM to an empty string
+    // Use the default if TERM is configured as an empty string.
     if (self.term.len == 0) {
-        // HACK: See comment above at definition
-        self.term = "xterm-ghostty";
+        self.term = default_term;
     }
 
     // The default for the working directory depends on the system.
@@ -8899,15 +8897,16 @@ pub const ShellIntegrationFeatures = packed struct {
     title: bool = true,
     @"ssh-env": bool = false,
     @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos,
-    @"ssh-terminfo": bool = builtin.os.tag == .macos,
+    @"ssh-terminfo": bool = false,
     path: bool = true,
 };
 
-test "SSH terminfo is enabled by default on macOS and supports opting out" {
-    const defaults: ShellIntegrationFeatures = .{};
-    try std.testing.expectEqual(builtin.os.tag == .macos, defaults.@"ssh-terminfo");
-    const disabled = try cli.args.parsePackedStruct(ShellIntegrationFeatures, "no-ssh-terminfo");
-    try std.testing.expect(!disabled.@"ssh-terminfo");
+test "SSH defaults to xterm-256color and supports opting into terminfo installation" {
+    const defaults: Config = .{};
+    try std.testing.expectEqualStrings("xterm-256color", defaults.term);
+    try std.testing.expect(!defaults.@"shell-integration-features".@"ssh-terminfo");
+    const enabled = try cli.args.parsePackedStruct(ShellIntegrationFeatures, "ssh-terminfo");
+    try std.testing.expect(enabled.@"ssh-terminfo");
 }
 
 /// See vt-xt-checksum-extension
