@@ -41,6 +41,7 @@ modules:
         -Doptimize=Debug
         -Dcpu=baseline
         -Dflatpak=true
+        -Dversion-string=0.1.1-dev.linux
         -Dinstalled-exe-path=/app/bin/ghostty
         -Dstrip=false
         -fno-sys=oniguruma
@@ -55,6 +56,7 @@ modules:
           - flatpak/builddir
           - flatpak/repo
           - output
+          - .zig-cache
           - zig-cache
           - zig-out
 
