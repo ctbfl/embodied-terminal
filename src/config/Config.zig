@@ -3803,6 +3803,12 @@ else
 /// so you can test single instance without conflicting with release builds.
 @"gtk-single-instance": GtkSingleInstance = .default,
 
+/// Allow desktop applications to request control of this GTK instance over
+/// the session bus. Each requesting connection needs interactive approval.
+/// Approved clients can read terminal contents and send input. Set this
+/// at launch. Changes require restarting the application.
+@"gtk-automation": bool = false,
+
 /// When enabled, the full GTK titlebar is displayed instead of your window
 /// manager's simple titlebar. The behavior of this option will vary with your
 /// window manager.

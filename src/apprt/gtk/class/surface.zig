@@ -49,7 +49,7 @@ const DesktopNotifications = @import("../desktop_notifications.zig");
 
 const log = std.log.scoped(.gtk_ghostty_surface);
 
-extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, tty: [*:0]const u8) *anyopaque;
+extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, tty: [*:0]const u8, automate: ?*const fn (*Surface, [*:0]const u8, [*:0]const u8, *?[*:0]u8) callconv(.c) c_int) *anyopaque;
 extern fn embodied_drop(pane: *anyopaque, list: ?*glib.SList, file: ?*gio.File) c_int;
 extern fn embodied_detach(pane: *anyopaque) void;
 extern fn embodied_event(pane: *anyopaque, method: [*:0]const u8, text: [*:0]const u8, x: f64, y: f64) c_int;
@@ -2981,6 +2981,59 @@ pub const Surface = extern struct {
         };
     }
 
+    fn automationRequest(self: *Self, operation: [*:0]const u8, value: [*:0]const u8, output: *?[*:0]u8) callconv(.c) c_int {
+        const result = self.automate(std.mem.span(operation), std.mem.span(value)) catch |err| {
+            output.* = glib.ext.dupeZ(u8, @errorName(err)).ptr;
+            return 0;
+        };
+        output.* = result;
+        return 1;
+    }
+
+    fn automate(self: *Self, operation: []const u8, value: []const u8) !?[*:0]u8 {
+        const surface = self.core() orelse return error.NoTerminal;
+        const Operation = enum { action, text, key, mouse, selection, visible, contents };
+        const op = std.meta.stringToEnum(Operation, operation) orelse return error.InvalidOperation;
+        switch (op) {
+            .action => {
+                if (!try surface.performBindingAction(try input.Binding.Action.parse(value))) return error.ActionUnavailable;
+            },
+            .text => try surface.textCallback(value),
+            .key => {
+                const trigger = try input.Binding.Trigger.parse(value);
+                if (trigger.key != .physical) return error.ExpectedPhysicalKey;
+                _ = try surface.keyCallback(.{ .action = .press, .key = trigger.key.physical, .mods = trigger.mods });
+                _ = try surface.keyCallback(.{ .action = .release, .key = trigger.key.physical, .mods = trigger.mods });
+            },
+            .mouse => {
+                const Event = struct { x: u16, y: u16, button: ?input.MouseButton = null, state: input.MouseButtonState = .press };
+                const event = try std.json.parseFromSlice(Event, global.alloc(), value, .{});
+                defer event.deinit();
+                const e = event.value;
+                try surface.cursorPosCallback(.{ .x = @floatFromInt(e.x), .y = @floatFromInt(e.y) }, .{});
+                if (e.button) |button| {
+                    if (button == .unknown) return error.InvalidButton;
+                    _ = try surface.mouseButtonCallback(e.state, button, .{});
+                }
+            },
+            .selection, .visible, .contents => {
+                surface.renderer_state.mutex.lockUncancelable(global.io());
+                defer surface.renderer_state.mutex.unlock(global.io());
+                const screen = surface.io.terminal.screens.active;
+                const selection = if (op == .selection)
+                    screen.selection orelse return null
+                else blk: {
+                    const region: terminal.point.Tag = if (op == .visible) .viewport else .screen;
+                    break :blk terminal.Selection.init(screen.pages.getTopLeft(region), screen.pages.getBottomRight(region) orelse return null, false);
+                };
+                const text = try screen.selectionString(global.alloc(), .{ .sel = selection, .trim = false });
+                defer global.alloc().free(text);
+                return glib.ext.dupeZ(u8, text).ptr;
+            },
+        }
+        return null;
+    }
+
     pub fn desktopEvent(self: *Self, name: [*:0]const u8, value: [*:0]const u8) bool {
         if (comptime builtin.os.tag != .linux) return false;
         const pane = self.private().embodied orelse return false;
@@ -3731,7 +3784,7 @@ pub const Surface = extern struct {
                 const path = try alloc.dupeSentinel(u8, resources, 0);
                 defer alloc.free(path);
                 const tty = surface.getProcessInfo(.tty_name) orelse "";
-                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", tty);
+                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", tty, if (config.@"gtk-automation") automationRequest else null);
             }
         }
 

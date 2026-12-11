@@ -54,9 +54,10 @@ def tracking_command(shell, session):
 class Pane:
     panes = WeakSet()
     rules = None
+    automation = None
     run = staticmethod(background)
 
-    def __init__(self, surface, render, title, machine, im, directory, tty):
+    def __init__(self, surface, render, title, machine, im, directory, tty, invoke):
         self.surface = surface.weak_ref()
         self.render = render.weak_ref()
         self.machine = machine.weak_ref()
@@ -79,6 +80,11 @@ class Pane:
         render.add_controller(motion)
         self.click = None
         self.panes.add(self)
+        self.invoke = invoke
+        self.identifier = GLib.uuid_string_random()
+        if invoke and Pane.automation is None:
+            from .automation import Automation
+            Pane.automation = Automation(Gio.Application.get_default(), self.panes)
         if Pane.rules is None:
             Pane.rules = Rules(Path(GLib.get_user_config_dir()) / "embodied-terminal" / "preview.json")
         self.clipboard = surface.get_clipboard()
@@ -185,6 +191,11 @@ class Pane:
 
     def tty(self, value, x, y):
         self.session.tty = value
+
+    def selection_changed(self, *_):
+        if self.automation and self.invoke and not self.private and not self.password:
+            self.automation.selection_changed(self)
+        return True
 
     def report(self, value, x, y):
         return self.session.report(value)

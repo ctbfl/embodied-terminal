@@ -37,14 +37,38 @@ fail:
     g_error("Unable to initialize Embodied Terminal GTK features");
 }
 
+typedef int (*Automation)(GObject *, const char *, const char *, char **);
+static Automation automate;
+
+static PyObject *invoke(PyObject *unused, PyObject *args) {
+    PyObject *widget;
+    const char *operation, *value;
+    if (!PyArg_ParseTuple(args, "O!ss", &PyGObject_Type, &widget, &operation, &value)) return NULL;
+    GObject *object = pygobject_get(widget);
+    if (!G_TYPE_CHECK_INSTANCE_TYPE(object, g_type_from_name("GhosttySurface"))) {
+        PyErr_SetString(PyExc_TypeError, "Expected a terminal surface");
+        return NULL;
+    }
+    g_autofree char *output = NULL;
+    if (!automate(object, operation, value, &output)) {
+        PyErr_SetString(PyExc_ValueError, output);
+        return NULL;
+    }
+    return PyUnicode_FromString(output ? output : "");
+}
+
+static PyMethodDef invoke_method = {"invoke", invoke, METH_VARARGS, NULL};
+
 PyObject *embodied_attach(const char *resources, GObject *surface, GObject *render,
                          GObject *title, GObject *machine, GObject *im, const char *directory,
-                         const char *tty) {
+                         const char *tty, Automation callback) {
     if (!pane_type) initialize(resources);
     PyGILState_STATE state = PyGILState_Ensure();
-    PyObject *pane = PyObject_CallFunction(pane_type, "NNNNNss", pygobject_new(surface),
+    if (callback) automate = callback;
+    PyObject *pane = PyObject_CallFunction(pane_type, "NNNNNssN", pygobject_new(surface),
                                            pygobject_new(render), pygobject_new(title),
-                                           pygobject_new(machine), pygobject_new(im), directory, tty);
+                                           pygobject_new(machine), pygobject_new(im), directory, tty,
+                                           callback ? PyCFunction_New(&invoke_method, NULL) : Py_NewRef(Py_None));
     if (!pane) {
         PyErr_Print();
         g_error("Unable to attach Embodied Terminal GTK pane");

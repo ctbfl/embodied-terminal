@@ -796,7 +796,10 @@ pub const Application = extern struct {
             .ring_bell => Action.ringBell(target),
 
             // GTK has no accessibility consumer for this yet.
-            .selection_changed => {},
+            .selection_changed => switch (target) {
+                .app => return false,
+                .surface => |v| _ = v.rt_surface.gobj().desktopEvent("selection_changed", ""),
+            },
 
             .scrollbar => Action.scrollbar(target, value),
 
