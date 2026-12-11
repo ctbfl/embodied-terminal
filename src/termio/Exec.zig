@@ -2124,6 +2124,15 @@ test "execCommand darwin: direct command" {
     try testing.expectEqualStrings(result[4], "bar baz");
 }
 
+fn expectPosixShell(result: []const [:0]const u8) !void {
+    const expected: []const []const u8 = if (internal_os.isFlatpak())
+        &.{ "/bin/sh", "-l", "-c", "foo bar baz" }
+    else
+        &.{ "/bin/sh", "-c", "foo bar baz" };
+    try std.testing.expectEqual(expected.len, result.len);
+    for (expected, result) |arg, actual| try std.testing.expectEqualStrings(arg, actual);
+}
+
 test "execCommand: shell command, empty passwd" {
     if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
@@ -2144,10 +2153,7 @@ test "execCommand: shell command, empty passwd" {
         },
     );
 
-    try testing.expectEqual(3, result.len);
-    try testing.expectEqualStrings(result[0], "/bin/sh");
-    try testing.expectEqualStrings(result[1], "-c");
-    try testing.expectEqualStrings(result[2], "foo bar baz");
+    try expectPosixShell(result);
 }
 
 test "execCommand: shell command, error passwd" {
@@ -2170,10 +2176,7 @@ test "execCommand: shell command, error passwd" {
         },
     );
 
-    try testing.expectEqual(3, result.len);
-    try testing.expectEqualStrings(result[0], "/bin/sh");
-    try testing.expectEqualStrings(result[1], "-c");
-    try testing.expectEqualStrings(result[2], "foo bar baz");
+    try expectPosixShell(result);
 }
 
 test "execCommand: direct command, error passwd" {
