@@ -1,0 +1,57 @@
+name: Ubuntu build and test
+
+on:
+  push:
+    paths-ignore: ["README*.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["README*.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the GNOME SDK and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream-compose desktop-file-utils \
+            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-gi python3-markdown \
+            openssh-server tmux poppler-utils xvfb xauth xdotool x11-utils imagemagick
+          sudo install -d -m 755 /run/sshd
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.gnome.Sdk//50 org.gnome.Platform//50
+          out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
+          mkdir -p "$out"
+          echo "TMPDIR=$out" >> "$GITHUB_ENV"
+      - name: Build the release and test the Zig core
+        run: |
+          manifest=flatpak/com.mitchellh.ghostty.yml
+          flatpak-builder --user --state-dir="$TMPDIR/state" --stop-at=ghostty "$TMPDIR/sdk" "$manifest"
+          flatpak-builder --user --state-dir="$TMPDIR/state" --keep-build-dirs --repo="$TMPDIR/repo" \
+            "$TMPDIR/app" "$manifest"
+          test ! -e "$TMPDIR/app/files/zig"
+          test ! -e "$TMPDIR/app/files/bin/pandoc"
+          src=$(realpath "$TMPDIR/state/build/ghostty")
+          dbus-run-session -- flatpak build --talk-name=org.freedesktop.Flatpak \
+            --filesystem="$TMPDIR" --build-dir="$src" --env="TMPDIR=$TMPDIR" \
+            --env="ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig" "$TMPDIR/sdk" /app/zig/zig build test \
+            --cache-dir "$TMPDIR/tests" -Dflatpak=true -Demit-docs=false -Dversion-string=0.1.1-dev.linux \
+            -Dinstalled-exe-path=/app/bin/ghostty -fno-sys=oniguruma --system "$src/vendor/p"
+      - name: Verify metadata and install the release bundle
+        run: |
+          desktop-file-validate "$TMPDIR/app/files/share/applications/dev.embodied.terminal.desktop"
+          appstreamcli validate --no-net "$TMPDIR/app/files/share/metainfo/dev.embodied.terminal.metainfo.xml"
+          flatpak build-bundle "$TMPDIR/repo" "$TMPDIR/terminal.flatpak" dev.embodied.terminal stable
+          flatpak install --user --noninteractive --bundle "$TMPDIR/terminal.flatpak"
+      - name: Exercise file previews, SSH transfers and desktop controls
+        run: |
+          /usr/bin/python3 -B test/ubuntu/preview.py
+          /usr/bin/python3 -B test/ubuntu/ssh.py "$TMPDIR/app/files/share/ghostty/host/ghostty" "$TMPDIR"
+          GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
+            dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$TMPDIR"
