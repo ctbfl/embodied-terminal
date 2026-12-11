@@ -34,6 +34,10 @@ The Flatpak has read access to your home directory, device access for terminals 
 - Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
 - In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
 
+### Shell integration for SSH
+
+With the default settings, Bash, Zsh, Fish and Nushell load the integration automatically. In Elvish, run `use ghostty-integration` before connecting. The SSH wrapper registers the connection so previews and uploads can reuse it. Running `/usr/bin/ssh` directly bypasses that step. The pane can still show the host name even when transfers are unavailable.
+
 ### Optional settings
 
 The release reads `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`. The context menu saves preview preferences under `config/embodied-terminal/` in the same app directory. These example bindings are optional.
@@ -80,6 +84,8 @@ GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
 ```
 
 The SSH tests start disposable servers on loopback with temporary keys. The desktop test uses a private X server, sends real mouse and keyboard events, checks accessibility labels, compares uploaded bytes and saves screenshots in the output directory. It requires the specified display size and English interface. The inventory below records the starting point and the broader manual test matrix.
+
+If you test a separate Flatpak installation, start its own session bus with a private `XDG_RUNTIME_DIR` and set `FLATPAK_USER_DIR` before starting that bus. The Flatpak portal needs to see the same installation as the terminal to launch the image decoder.
 
 ## Reference and baseline
 
