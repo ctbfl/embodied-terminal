@@ -1,5 +1,86 @@
 # Embodied Terminal on Ubuntu
 
+## Install or build
+
+The Linux app uses GTK, the GNOME 50 Flatpak runtime and the host's shell and OpenSSH. On Ubuntu 24.04 install the prerequisites and configure Flathub for your user account.
+
+```sh
+sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+```
+
+If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-ubuntu2404-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, KaTeX and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
+
+```sh
+out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
+mkdir -p "$out"
+export TMPDIR="$out"
+flatpak-builder --user --install-deps-from=flathub --state-dir="$out/state" \
+  --repo="$out/repo" "$out/app" flatpak/com.mitchellh.ghostty.yml
+flatpak build-bundle "$out/repo" "$out/Embodied-Terminal-ubuntu2404-x86_64.flatpak" \
+  dev.embodied.terminal stable
+flatpak install --user --bundle "$out/Embodied-Terminal-ubuntu2404-x86_64.flatpak"
+```
+
+Start it from the application launcher or run `flatpak run dev.embodied.terminal`. For a separate debug installation use `flatpak/com.mitchellh.ghostty-debug.yml`, app ID `dev.embodied.terminal-debug` and branch `tip`. The executable inside the package remains `ghostty`.
+
+The Flatpak has read access to your home directory, device access for terminals and graphics, and permission to launch host commands. Shells and SSH run with your user permissions. Install only builds you trust. PDF previews require the host's `pdftocairo` from `poppler-utils`. The runtime's installed codecs determine media support.
+
+## Use the desktop app
+
+- Select a path in the terminal and press Ctrl+Shift+C. A compact preview opens in the pane. Click the card to expand it or click a supported OSC 8 file link directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
+- Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
+- Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
+- Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
+- In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
+
+### Optional settings
+
+The release reads `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`. The context menu saves preview preferences under `config/embodied-terminal/` in the same app directory. These example bindings are optional.
+
+```ini
+window-save-state = always
+undo-timeout = 30s
+keybind = ctrl+f2=toggle_quick_terminal
+keybind = ctrl+f3=toggle_secure_input
+keybind = ctrl+f6=undo
+keybind = ctrl+f7=redo
+```
+
+Timed undo keeps a closed terminal alive until the timeout. Restoring a saved layout starts new shells in the saved directories. Temporary titles, old processes and SSH connections do not survive an application restart.
+
+GTK private input pauses clipboard previews, restricts automation and requests private input from the input method. Linux cannot guarantee macOS Secure Keyboard Entry. X11 placement, floating and resize increments depend on window manager support. On Wayland, layer shell enables edge placement. For immediate keyboard capture there, set `quick-terminal-keyboard-interactivity = exclusive`. GNOME controls the position and stacking of its regular auto-hiding window. Global hotkeys require desktop support.
+
+### Desktop automation
+
+Enable `gtk-automation = true` and `gtk-single-instance = true`, restart the app and focus a pane. A caller on the session bus must receive approval. A grant lasts for the life of that connection and can expose terminal output and permit command execution. The following command requests a list of windows, tabs and panes.
+
+```sh
+gdbus call --session --dest dev.embodied.terminal \
+  --object-path /dev/embodied/terminal/Control --method dev.embodied.terminal.Control.List
+```
+
+The same interface provides `Perform(pane, operation, value)` with three strings. Use a pane ID from `List`. Available operations are `focus`, `title`, `selection`, `visible`, `contents`, `text`, `key`, `mouse` and `action`. For example, `action` with `new_split:right` creates a split. Approved clients can subscribe to `SelectionChanged`. AppleScript, Shortcuts, Dock and Sparkle are macOS services. Linux uses D-Bus, desktop launchers and Flatpak.
+
+## Run the Linux checks
+
+The Ubuntu workflow in `.github/workflows/ubuntu.yml` builds and tests against the pinned SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
+
+```sh
+sudo apt install openssh-server tmux at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
+  python3-gi python3-markdown xvfb xauth xdotool x11-utils imagemagick
+out="$PWD/output/$(date +%y%m%d-%H%M%S)-desktop"
+mkdir -p "$out"
+export TMPDIR="$out"
+app=$(flatpak info --user --show-location dev.embodied.terminal//stable)
+/usr/bin/python3 -B test/ubuntu/preview.py
+/usr/bin/python3 -B test/ubuntu/ssh.py "$app/files/share/ghostty/host/ghostty" "$out"
+GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
+  /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$out"
+```
+
+The SSH tests start disposable servers on loopback with temporary keys. The desktop test uses a private X server, sends real mouse and keyboard events, checks accessibility labels, compares uploaded bytes and saves screenshots in the output directory. It requires the specified display size and English interface. The inventory below records the starting point and the broader manual test matrix.
+
 ## Reference and baseline
 
 The reference is macOS at `b4a63ef44`, fourteen commits after v0.1.1. This is a behavior inventory and acceptance plan. The baseline below is historical, before the Linux port. Passing an action dispatch check alone does not establish UI parity.
@@ -116,7 +197,7 @@ The fork inherits Ghostty. Reuse working core and GTK behavior and explicitly te
 | Automation | AppleScript and Shortcuts expose permission-controlled window, tab and terminal discovery, creation, selection, split, close, focus, configuration, title, directory, selected, visible and complete text, keyboard, mouse, input, action, palette, quick terminal and quit. Use desktop-native IPC for comparable workflows. |
 | Platform features | Secure keyboard entry, automatic password indication, Option as Alt, app visibility, Dock styles, custom icon tints, titlebar and window controls, shadow, notch, fullscreen spaces, color space, font thickening, vsync and display selection depend on OS services. Document unavailable capabilities and never claim system-wide protection without an OS guarantee. |
 
-The macOS action dispatcher handles 63 top-level cases. At baseline GTK explicitly leaves 12 unimplemented — `secure_input`, `close_all_windows`, `float_window`, `toggle_visibility`, `toggle_background_opacity`, `render_inspector`, `renderer_health`, `color_change`, `reset_window_size`, `check_for_updates`, `undo` and `redo`. It ignores `selection_changed` and declines `ssh_pwd`. Check the actual UI as well as dispatch. Quick terminal currently requires layer shell and global hotkeys require desktop support.
+The macOS action dispatcher handles 63 top-level cases. At baseline GTK explicitly leaves 12 unimplemented — `secure_input`, `close_all_windows`, `float_window`, `toggle_visibility`, `toggle_background_opacity`, `render_inspector`, `renderer_health`, `color_change`, `reset_window_size`, `check_for_updates`, `undo` and `redo`. It ignores `selection_changed` and declines `ssh_pwd`. Check the actual UI as well as dispatch. At baseline quick terminal required layer shell.
 
 ## Release checks
 

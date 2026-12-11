@@ -8,9 +8,9 @@
 
 **See what your robot did without leaving the terminal.**
 
-A native macOS terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
+A native macOS and Linux terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
 
-**[Download for Apple Silicon](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [SSH setup](#ssh-setup) &nbsp;&nbsp; [Full demo video](docs/media/demo.mp4)
+**[Download for Apple Silicon](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Ubuntu build](docs/ubuntu-parity.md) &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [SSH setup](#ssh-setup) &nbsp;&nbsp; [Full demo video](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="Copying a remote path opens the rollout video beside the cursor, and an expanded image is zoomed in on the failed insertion"></a>
 
@@ -18,7 +18,7 @@ A native macOS terminal for robotics and embodied AI research, built on [Ghostty
 
 </div>
 
-Your robot runs on one machine, your policy trains on another, and your coding agent writes its results to a third. Each time you want to look at a rollout, you end up typing an `scp` command and hunting for the file on your Mac.
+Your robot runs on one machine, your policy trains on another, and your coding agent writes its results to a third. Each time you want to look at a rollout, you end up typing an `scp` command and hunting for the downloaded file.
 
 With Embodied Terminal, you copy the path and the file opens next to your cursor. When you want to send something back, you drag it into the pane.
 
@@ -26,7 +26,7 @@ With Embodied Terminal, you copy the path and the file opens next to your cursor
 
 ### Copy a path to open the file
 
-Select a path in a local or SSH pane and press <kbd>⌘</kbd><kbd>C</kbd>. The file opens in a small preview card, and keyboard focus stays in the terminal.
+Select a path in a local or SSH pane and press <kbd>⌘</kbd><kbd>C</kbd> on macOS or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> on Linux. The file opens in a small preview card, and keyboard focus stays in the terminal.
 
 Click an OSC 8 `file://` link to preview a supported file.
 
@@ -37,7 +37,7 @@ Click an OSC 8 `file://` link to preview a supported file.
 | Documents | PDF, and Markdown with LaTeX display formulas |
 | Audio | MP3, WAV, M4A, AIFF |
 
-Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file to your Mac. Remote previews support files up to 100 MB, and Markdown files can be up to 4 MB.
+Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file locally. Remote video streams on demand. Remote images, audio and PDFs support up to 100 MiB each. Markdown supports 4 MiB and other text supports 1 MiB.
 
 ### Read your agent's notes with the formulas rendered
 
@@ -47,9 +47,9 @@ Markdown previews render LaTeX display blocks written between `\[` and `\]`. You
 
 ### Drop a file to send it to that machine
 
-Drag files from Finder onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in. Press <kbd>Tab</kbd> to complete remote folder names.
+Drag files from your file manager onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in. Press <kbd>Tab</kbd> to complete remote folder names.
 
-When the upload finishes, click **Copy Remote Paths** and paste them to your agent. An upload never replaces a file that is already there.
+When the upload finishes, click **Copy Remote Paths** on macOS or **Copy Paths** on Linux and paste them to your agent. An upload never replaces a file that is already there.
 
 <img src="docs/media/upload.png" width="100%" alt="The upload sheet with a remote directory filled in">
 
@@ -60,6 +60,12 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 <img src="docs/media/panes.png" width="100%" alt="Three panes labelled with their SSH hosts and custom titles">
 
 ## Get started
+
+### Ubuntu 24.04
+
+[Build or install the Linux Flatpak](docs/ubuntu-parity.md) and run `flatpak run dev.embodied.terminal`. The GTK app uses your host shell, OpenSSH configuration and agent. Right-click a pane for **Preview Settings…** or **Upload Files…**. Hold Alt while dropping files to paste their local paths.
+
+### macOS
 
 1. Download the Apple Silicon `.dmg` from the [latest release](https://github.com/ctbfl/embodied-terminal/releases/latest). Open it and drag **Embodied Terminal** into **Applications**.
 2. Connect with `ssh your-host` as usual, then copy the absolute path of a video or image.
@@ -74,7 +80,7 @@ Themes, fonts and key bindings use Ghostty's configuration options, which are co
 
 Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the final host cannot be confirmed, previews are skipped and upload requests show an explanation.
 
-| Connection | Server key on your Mac | Jump host | What to do |
+| Connection | Server key on your computer | Jump host | What to do |
 | --- | --- | --- | --- |
 | Direct | Yes | No | Nothing |
 | `ProxyJump` | Yes | Yes | Nothing |
@@ -89,11 +95,15 @@ Host <shortcut-name>
   RemoteCommand exec ssh -t -o BatchMode=yes <target-server>
 ```
 
-Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
+Your computer must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
 
 The final host must offer SFTP. If you type `ssh` inside a remote shell, open a new pane to that host before you transfer files. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
+
+For Linux, see the [Ubuntu build and test guide](docs/ubuntu-parity.md).
+
+### macOS
 
 Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0. Run these commands from the repository root to build and open the app.
 

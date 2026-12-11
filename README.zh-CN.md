@@ -8,9 +8,9 @@
 
 **直接在终端查看机器人的运行结果。**
 
-基于 [Ghostty](https://github.com/ghostty-org/ghostty) 的 macOS 原生终端，面向机器人和具身智能研究。
+基于 [Ghostty](https://github.com/ghostty-org/ghostty) 的 macOS 和 Linux 原生终端，面向机器人和具身智能研究。
 
-**[下载 Apple Silicon 版](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
+**[下载 Apple Silicon 版](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Ubuntu 构建](docs/ubuntu-parity.md) &nbsp;&nbsp; [功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="复制远程路径后，运行录像在光标旁打开；放大图片可查看插入失败的细节"></a>
 
@@ -18,7 +18,7 @@
 
 </div>
 
-机器人在一台机器上运行，策略模型在另一台训练，编程智能体把结果写到第三台。每次想看一段运行录像，都得敲一遍 `scp`，再到 Mac 上找下载的文件。
+机器人在一台机器上运行，策略模型在另一台训练，编程智能体把结果写到第三台。每次想看一段运行录像，都得敲一遍 `scp`，再在本机找下载的文件。
 
 用 Embodied Terminal，复制路径就能在光标旁打开文件。要把本地文件传回去，直接拖到对应的终端窗格里就行。
 
@@ -26,7 +26,7 @@
 
 ### 复制路径即可预览
 
-在本地或 SSH 窗格中选中文件路径，按 <kbd>⌘</kbd><kbd>C</kbd>。文件会在光标旁的小窗口中打开，键盘焦点留在终端。
+在本地或 SSH 窗格中选中文件路径，在 macOS 上按 <kbd>⌘</kbd><kbd>C</kbd>，在 Linux 上按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>。文件会在光标旁的小窗口中打开，键盘焦点留在终端。
 
 点击终端中的 OSC 8 `file://` 链接，即可预览支持的文件。
 
@@ -37,7 +37,7 @@
 | 文档 | PDF，以及支持 LaTeX 独立公式的 Markdown |
 | 音频 | MP3、WAV、M4A、AIFF |
 
-展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远程预览支持最大 100 MB 的文件，Markdown 文件上限为 4 MB。
+展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远程视频按需流式读取，远程图片、音频和 PDF 单个文件上限为 100 MiB，Markdown 文件上限为 4 MiB，其他文本上限为 1 MiB。
 
 ### 阅读智能体的 Markdown 笔记和公式
 
@@ -47,9 +47,9 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 ### 拖放文件到当前远程机器
 
-从 Finder 把文件拖到 SSH 窗格即可上传。在支持此功能的 Linux 服务器上，上传窗口会默认使用远程 shell 的当前目录。按 <kbd>Tab</kbd> 可以补全远程目录名。
+从文件管理器把文件拖到 SSH 窗格即可上传。在支持此功能的 Linux 服务器上，上传窗口会默认使用远程 shell 的当前目录。按 <kbd>Tab</kbd> 可以补全远程目录名。
 
-上传完成后，点击 **Copy Remote Paths（复制远程路径）**，就能把路径粘贴给智能体。上传会保留远端已有的文件。
+上传完成后，在 macOS 上点击 **Copy Remote Paths**，在 Linux 上点击 **Copy Paths**，就能把路径粘贴给智能体。上传会保留远端已有的文件。
 
 <img src="docs/media/upload.png" width="100%" alt="自动填入远程目录的上传窗口">
 
@@ -60,6 +60,24 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 <img src="docs/media/panes.png" width="100%" alt="三个标有 SSH 主机和自定义标题的窗格">
 
 ## 快速开始
+
+### Ubuntu 24.04
+
+应用通过 Flatpak 运行，使用本机的 shell、OpenSSH 配置和 SSH agent。在仓库根目录执行以下命令，构建并安装本地版本。
+
+```sh
+sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
+mkdir -p "$out"
+TMPDIR="$out" flatpak-builder --user --install-deps-from=flathub --install \
+  --state-dir="$out/state" "$out/app" flatpak/com.mitchellh.ghostty.yml
+flatpak run dev.embodied.terminal
+```
+
+右键单击窗格，选择 **Preview Settings…** 设置自动预览和文件类型，或选择 **Upload Files…** 上传文件。按住 Alt 拖放可粘贴本地路径。配置文件位于 `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`。本地构建没有官方更新源，升级时请重新构建安装。测试方法、签名更新和桌面环境限制见[Ubuntu 指南](docs/ubuntu-parity.md)。
+
+### macOS
 
 1. 从 [最新 Release](https://github.com/ctbfl/embodied-terminal/releases/latest) 下载 Apple Silicon 版 `.dmg`，打开后将 **Embodied Terminal** 拖入**应用程序**。
 2. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
@@ -74,7 +92,7 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 Embodied Terminal 使用 `~/.ssh/config` 中的 SSH 别名。预览和上传都以当前窗格的 SSH 目标为准。无法确认最终主机时，应用会跳过预览，并在发起上传时给出提示。
 
-| 连接方式 | Mac 持有登录目标服务器的密钥 | 经跳板机 | 配置方式 |
+| 连接方式 | 本机持有登录目标服务器的密钥 | 经跳板机 | 配置方式 |
 | --- | --- | --- | --- |
 | 直连 | 是 | 否 | 沿用现有配置 |
 | `ProxyJump` | 是 | 是 | 沿用现有配置 |
@@ -89,11 +107,15 @@ Host <shortcut-name>
   RemoteCommand exec ssh -t -o BatchMode=yes <target-server>
 ```
 
-Mac 必须能免密 SSH 登录网关，网关也必须能免密 SSH 登录目标服务器。`<target-server>` 填网关用来访问目标服务器的名称或 SSH 别名。之后运行 `ssh <shortcut-name>`，文件就会传到最终的目标服务器。
+本机必须能免密 SSH 登录网关，网关也必须能免密 SSH 登录目标服务器。`<target-server>` 填网关用来访问目标服务器的名称或 SSH 别名。之后运行 `ssh <shortcut-name>`，文件就会传到最终的目标服务器。
 
 最终目标必须提供 SFTP。如果是在远程 shell 里又执行了一次 `ssh`，请先开一个直接连接到最终目标的窗格，再传输文件。脚本决定的连接目标无法用于自动传输。对于可读取远程 shell 当前目录的 Linux 服务器，上传窗口会自动填入该目录。
 
 ## 开发
+
+Linux 版请参阅 [Ubuntu 构建与测试指南](docs/ubuntu-parity.md)。
+
+### macOS
 
 源码构建已用 Zig 0.17.1、Xcode 27.0 和 Nushell 0.117.0 验证。在仓库根目录运行以下命令，构建并打开应用。
 
