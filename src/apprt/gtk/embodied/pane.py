@@ -1,6 +1,9 @@
 """Linux desktop features attached to a GTK terminal surface."""
 
 import subprocess
+import logging
+from pathlib import Path
+from weakref import WeakSet
 from threading import Thread
 
 import gi
@@ -10,6 +13,8 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .session import Session, Target, Unconfirmed
+from .rules import Rules, file_url, formula, selection
+from .preview import Preview
 
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, Unconfirmed, GLib.Error)
 
@@ -47,6 +52,10 @@ def tracking_command(shell, session):
 
 
 class Pane:
+    panes = WeakSet()
+    rules = None
+    run = staticmethod(background)
+
     def __init__(self, surface, render, title, machine, directory, tty):
         self.surface = surface.weak_ref()
         self.render = render.weak_ref()
@@ -54,9 +63,22 @@ class Pane:
         self.title = title.weak_ref()
         self.session = Session(directory, tty)
         self.closed = False
+        self.preview = None
+        self.revision = 0
+        self.pointer = None
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _, x, y: setattr(self, "pointer", (x, y)))
+        render.add_controller(motion)
+        self.click = None
+        self.panes.add(self)
+        if Pane.rules is None:
+            Pane.rules = Rules(Path(GLib.get_user_config_dir()) / "embodied-terminal" / "preview.json")
+        self.clipboard = surface.get_clipboard()
+        self.listener = self.clipboard.connect("changed", self.changed)
         self.actions = Gio.SimpleActionGroup()
         surface.insert_action_group("embodied", self.actions)
         self.action("label", self.edit_title)
+        self.action("settings", self.settings)
         for shell in ("bash", "zsh", "fish"):
             self.action("track-" + shell, lambda shell=shell: self.track(shell))
 
@@ -89,13 +111,185 @@ class Pane:
             self.alert(f"Tracking command copied. Run it in {shell} on {target.name}.")
         background(self.session.resolve, copy, self.alert)
 
+    def tty(self, value, x, y):
+        self.session.tty = value
+
     def report(self, value, x, y):
         return self.session.report(value)
 
     def close(self):
         self.closed = True
+        self.clipboard.disconnect(self.listener)
+        if self.preview:
+            self.preview.close()
+        self.panes.discard(self)
         surface = self.surface()
         if surface:
             surface.insert_action_group("embodied", None)
         for name in self.actions.list_actions():
             self.actions.remove_action(name)
+
+    def root(self):
+        return self.surface().get_root()
+
+    def focused(self):
+        return (not self.closed and self.render().get_mapped() and self.root()
+                and self.root().is_active() and self.render().has_focus())
+
+    def changed(self, clipboard):
+        self.revision += 1
+        if not self.rules.automatic or not self.focused():
+            return
+        revision = self.revision
+        formats = clipboard.get_formats()
+        files = formats.contain_gtype(Gdk.FileList) or formats.contain_mime_type("text/uri-list")
+
+        def read(cb, result):
+            if revision != self.revision or not self.focused() or not self.rules.automatic:
+                return
+            try:
+                if files:
+                    items = cb.read_value_finish(result).get_files()
+                    if len(items) == 1 and items[0].get_path():
+                        self.present(items[0].get_path(), True)
+                elif text := cb.read_text_finish(result):
+                    if formula(text):
+                        self.present(text.strip(), True, kind="formula")
+                    else:
+                        path, local = selection(text)
+                        if path:
+                            self.present(path, local)
+            except GLib.Error as error:
+                if not error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_SUPPORTED):
+                    logging.warning("Clipboard content unavailable: %s", error)
+        if files:
+            clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, read)
+        elif formats.contain_gtype(str) or formats.contain_mime_type("text/plain"):
+            clipboard.read_text_async(None, read)
+
+    def press(self, value, x, y):
+        self.click = None
+        if not value.lower().startswith("file:"):
+            return False
+        path = file_url(value, link=True)
+        if path and self.rules.renderer(path) != "hidden":
+            self.click = (value, x, y, path)
+        return True
+
+    def release(self, value, x, y):
+        if not self.click:
+            return True
+        uri, start_x, start_y, path = self.click
+        self.click = None
+        if uri == value and (x - start_x) ** 2 + (y - start_y) ** 2 <= 16:
+            self.present(path, False, (x, y))
+        return True
+
+    def dismiss(self, preview):
+        if self.preview is preview:
+            self.preview = None
+        if not preview.loading:
+            self.run(preview.stack.close, lambda _: None, self.alert)
+
+    def present(self, path, local, anchor=None, kind=None):
+        kind = kind or self.rules.renderer(path)
+        if kind == "hidden":
+            return
+        for pane in self.panes:
+            if pane.preview:
+                pane.preview.close()
+        revision = self.revision
+        preview = self.preview = Preview(self, kind, path, local, anchor)
+        preview.loading = True
+        if anchor:
+            preview.build()
+
+        def finish(data=None, error=None):
+            preview.loading = False
+            if preview.cancel.is_set():
+                self.dismiss(preview)
+            elif not anchor and (self.revision != revision or not self.focused()):
+                preview.close()
+            elif error:
+                if anchor:
+                    preview.error(error)
+                else:
+                    preview.close()
+            else:
+                try:
+                    preview.show(data)
+                except ERRORS as exc:
+                    preview.error(exc)
+        self.run(preview.load, finish, lambda error: finish(error=error))
+
+    def settings(self):
+        from .rules import DEFAULTS, choices, extension
+        window = Gtk.Window(title="Preview Settings", default_width=460, default_height=540,
+                            transient_for=self.root(), modal=True, destroy_with_parent=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16,
+                      margin_start=16, margin_end=16)
+        window.set_child(box)
+        top = Gtk.Box(spacing=10)
+        top.append(Gtk.Label(label="Preview copied paths and formulas", xalign=0, hexpand=True))
+        enabled = Gtk.Switch(active=self.rules.automatic)
+        top.append(enabled)
+        box.append(top)
+        search = Gtk.SearchEntry(placeholder_text="Search or add a file extension", hexpand=True)
+        row = Gtk.Box(spacing=8)
+        row.append(search)
+        add = Gtk.Button(label="Add")
+        row.append(add)
+        box.append(row)
+        formats = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        formats.add_css_class("boxed-list")
+        box.append(Gtk.ScrolledWindow(child=formats, vexpand=True))
+        names = {"hidden": "Do Not Preview", "text": "Plain Text", "code": "Code Preview",
+                 "markdown": "Rendered Markdown", "pdf": "Document Preview",
+                 "image": "Image", "video": "Video", "audio": "Audio"}
+
+        def change(key, value):
+            try:
+                self.rules.change(key, value)
+            except (ValueError, OSError) as error:
+                Gtk.AlertDialog(message=str(error)).show(window)
+                return
+            for pane in self.panes:
+                pane.revision += 1
+                if pane.preview:
+                    pane.preview.close()
+
+        def add_format(key):
+            entry = Gtk.Box(spacing=6, margin_start=10, margin_end=10, margin_top=4, margin_bottom=4)
+            entry.append(Gtk.Label(label="." + key, xalign=0, hexpand=True))
+            options = choices(key)
+            picker = Gtk.DropDown.new_from_strings([names[v] for v in options])
+            picker.set_selected(options.index(self.rules.renderer("file." + key)))
+            picker.connect("notify::selected", lambda obj, *_: change(key, options[obj.get_selected()]))
+            entry.append(picker)
+            formats.append(entry)
+
+        def refresh(*_):
+            formats.remove_all()
+            text = search.get_text().strip().lower().removeprefix(".")
+            keys = DEFAULTS.keys() | self.rules.stored.keys()
+            add.set_sensitive(bool(text and text not in keys))
+            for key in sorted(keys):
+                if text in key:
+                    add_format(key)
+
+        def insert(*_):
+            try:
+                key = extension(search.get_text())
+            except ValueError as error:
+                Gtk.AlertDialog(message=str(error)).show(window)
+                return
+            if key not in DEFAULTS and key not in self.rules.stored:
+                change(key, "hidden")
+                refresh()
+
+        enabled.connect("notify::active", lambda obj, *_: change(None, obj.get_active()))
+        add.connect("clicked", insert)
+        search.connect("search-changed", refresh)
+        search.connect("activate", insert)
+        refresh()
+        window.present()

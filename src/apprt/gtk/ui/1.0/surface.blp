@@ -397,6 +397,12 @@ menu context_menu_model {
       hidden-when: "action-missing";
     }
 
+    item {
+      label: _("Preview Settings…");
+      action: "embodied.settings";
+      hidden-when: "action-missing";
+    }
+
     submenu {
       label: _("Copy SSH Directory Tracking Command");
 

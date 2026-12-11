@@ -247,9 +247,14 @@ fn addLinuxAppResources(
         .source_dir = b.path("src/apprt/gtk/embodied"),
         .install_dir = .prefix,
         .install_subdir = "share/ghostty/embodied",
-        .include_extensions = &.{".py"},
+        .include_extensions = &.{ ".py", ".js" },
     });
     try steps.append(b.allocator, &features.step);
+    for ([_][]const u8{ "highlight.min.js", "HighlightJS-LICENSE.txt", "HighlightJS-NOTICE.txt" }) |file| {
+        const source = b.path(b.pathJoin(&.{ "macos/Sources/Features/MediaPreview", file }));
+        const asset = b.addInstallFile(source, b.pathJoin(&.{ "share/ghostty/embodied", file }));
+        try steps.append(b.allocator, &asset.step);
+    }
 
     // Background:
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html

@@ -21,6 +21,17 @@ modules:
         url: https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
         only-arches: [aarch64]
 
+  - name: katex
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 -t /app/share/ghostty/embodied dist/katex.min.js dist/katex.min.css
+      - install -Dm644 -t /app/share/ghostty/embodied/fonts dist/fonts/*.woff2
+      - install -Dm644 LICENSE /app/share/ghostty/embodied/KaTeX-LICENSE.txt
+    sources:
+      - type: archive
+        url: https://registry.npmjs.org/katex/-/katex-0.16.22.tgz
+        sha256: e9e0d167db3175481cbadaff38e8d90b130f6a3ddb451a47e43c577fd511f365
+
   - name: bzip2-redirect
     buildsystem: simple
     build-commands:

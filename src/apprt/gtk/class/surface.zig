@@ -636,6 +636,7 @@ pub const Surface = extern struct {
         pane_label: ?[:0]const u8 = null,
         ssh_session_dir: ?[:0]u8 = null,
         embodied: ?*anyopaque = null,
+        preview_press: bool = false,
         pane_machine_timer: ?c_uint = null,
         pane_machine_query_pending: bool = false,
 
@@ -2976,6 +2977,23 @@ pub const Surface = extern struct {
         return embodied_event(pane, "report", report, 0, 0) != 0;
     }
 
+    fn previewLink(self: *Self, method: [*:0]const u8, x: f64, y: f64) bool {
+        if (comptime builtin.os.tag != .linux) return false;
+        const pane = self.private().embodied orelse return false;
+        const core_surface = self.core() orelse return false;
+        const pos = self.scaledCoordinates(x, y);
+        const alloc = Application.default().allocator();
+        const uri = core_surface.copyOSC8URLAtPos(alloc, .{
+            .x = @floatCast(pos.x),
+            .y = @floatCast(pos.y),
+        }) catch |err| {
+            log.warn("reading OSC 8 link failed: {t}", .{err});
+            return false;
+        } orelse return false;
+        defer alloc.free(uri);
+        return embodied_event(pane, method, uri.ptr, x, y) != 0;
+    }
+
     fn gcMouseDown(
         gesture: *gtk.GestureClick,
         _: c_int,
@@ -3001,6 +3019,12 @@ pub const Surface = extern struct {
 
         // Report the event
         const button = translateMouseButton(gesture.as(gtk.GestureSingle).getCurrentButton());
+
+        if (button == .left) {
+            const mods = gtk_key.translateMods(event.getModifierState()).binding();
+            priv.preview_press = (mods.equal(.{}) or mods.equal(.{ .ctrl = true })) and self.previewLink("press", x, y);
+            if (priv.preview_press) return;
+        }
 
         // If this click is only transitioning split focus, suppress it so
         // it doesn't get forwarded to the terminal as a mouse event.
@@ -3056,8 +3080,8 @@ pub const Surface = extern struct {
     fn gcMouseUp(
         gesture: *gtk.GestureClick,
         _: c_int,
-        _: f64,
-        _: f64,
+        x: f64,
+        y: f64,
         self: *Self,
     ) callconv(.c) void {
         const event = gesture.as(gtk.EventController).getCurrentEvent() orelse return;
@@ -3067,6 +3091,11 @@ pub const Surface = extern struct {
         const gtk_mods = event.getModifierState();
         const button = translateMouseButton(gesture.as(gtk.GestureSingle).getCurrentButton());
 
+        if (button == .left and priv.preview_press) {
+            priv.preview_press = false;
+            _ = self.previewLink("release", x, y);
+            return;
+        }
         if (button == .left and priv.suppress_left_mouse_release) {
             priv.suppress_left_mouse_release = false;
             return;
@@ -3519,6 +3548,7 @@ pub const Surface = extern struct {
         self.updateOcclusion();
         if (comptime builtin.os.tag == .linux) {
             self.private().pane_machine_timer = glib.timeoutAddSeconds(1, queryPaneMachine, self);
+            _ = queryPaneMachine(self);
         }
     }
 
@@ -3798,6 +3828,9 @@ pub const Surface = extern struct {
         if (priv.pane_machine_query_pending or self.windowSuspended()) return 1;
         const surface = self.core() orelse return 1;
         const tty = surface.getProcessInfo(.tty_name) orelse return 1;
+
+        // The I/O thread may not have allocated the PTY at attach time.
+        if (priv.embodied) |pane| _ = embodied_event(pane, "tty", tty.ptr, 0, 0);
 
         // Inspect the foreground job on this PTY. Flatpak launches the shell
         // on the host, so its PID namespace cannot inspect the shell directly.
