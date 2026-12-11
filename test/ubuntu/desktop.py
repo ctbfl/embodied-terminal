@@ -145,6 +145,7 @@ def exercise(out, fixture):
     xdo("windowmove", window_id("File drop fixture"), 1345, 130)
     time.sleep(0.6)
     assert marker("echo $TERM") == "xterm-256color"
+    assert marker("type -t ssh") == "function", "Host shell integration missing"
     hints = subprocess.check_output(["xprop", "-id", window, "WM_NORMAL_HINTS"], text=True)
     assert "resize increment" in hints, hints
     xdo("key", "ctrl+F2")
