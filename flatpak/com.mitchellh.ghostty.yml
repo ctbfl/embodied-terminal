@@ -53,6 +53,7 @@ modules:
           - flatpak/.flatpak-builder
           - flatpak/builddir
           - flatpak/repo
+          - output
           - zig-cache
           - zig-out
 
