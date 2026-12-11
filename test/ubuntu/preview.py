@@ -57,7 +57,7 @@ class PreviewTests(unittest.TestCase):
         for value in ("a.txt", "/sp ace/中文.md", "~/quote's [2].png", "../file.mp4"):
             for variant in (value, f'"{value}"', f"`{value}`", f"```text\n{value}\n```"):
                 self.assertEqual(rules.selection(variant), (value, False))
-        for value in ("x\ny", "x\0", "user@machine:/x", "~another/a.txt", "file://host/a", "x" * 4097):
+        for value in ("x\ny", "x\0", "user@machine:/x", "robot:log.txt", "user@host:dir/x.png", "~another/a.txt", "file://host/a", "x" * 4097):
             self.assertIsNone(rules.selection(value)[0])
         self.assertEqual(rules.selection("file:///a%20b.md"), ("/a b.md", True))
         self.assertEqual(rules.file_url("file://localhost/a%20b.md:25:2#L3", True), "/a b.md")

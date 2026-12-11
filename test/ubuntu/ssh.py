@@ -185,6 +185,11 @@ def transfers(fd, session, directory):
     with open_remote(session, target, destination.name, stop) as stream:
         assert stream.read(CHUNK - 12, 100) == data[CHUNK - 12:]
         assert stream.read(0, len(data)) == data
+        destination.rename(remote / "moved.txt")
+        destination.write_bytes(b"replacement")
+        with (remote / "saved.txt").open("xb") as output:
+            stream.copy(output)
+        assert (remote / "saved.txt").read_bytes() == data
 
     video = remote / "large.mp4"
     with video.open("wb") as file:

@@ -145,7 +145,34 @@ def exercise(out, fixture):
     xdo("windowmove", window_id("File drop fixture"), 1345, 130)
     time.sleep(0.6)
     assert marker("echo $TERM") == "xterm-256color"
-    copy(str(fixture))
+    hints = subprocess.check_output(["xprop", "-id", window, "WM_NORMAL_HINTS"], text=True)
+    assert "resize increment" in hints, hints
+    xdo("key", "ctrl+F2")
+    count(2)
+    quick = next(n for n in xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()
+                 if n != window)
+    wait(lambda: "Geometry: 960x350" in xdo("getwindowgeometry", quick), "quick terminal size")
+    assert "370,700" in xdo("getwindowgeometry", quick)
+    xdo("windowfocus", "--sync", quick)
+    quick_pid = marker("echo $$")
+    xdo("key", "ctrl+F2")
+    wait(lambda: quick not in xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines(),
+         "hidden quick terminal")
+    xdo("windowfocus", "--sync", window)
+    xdo("key", "ctrl+F2")
+    xdo("windowfocus", "--sync", quick)
+    assert marker("echo $$") == quick_pid
+    xdo("key", "ctrl+F9")
+    count(1)
+    xdo("windowfocus", "--sync", window)
+    print("Verified X11 size hints and quick terminal placement and shell retention")
+
+    shell(r"printf '\033[2J\033[H%s\n' " + shlex.quote(str(fixture)))
+    time.sleep(0.4)
+    xdo("mousemove", "--window", window, 65, bounds(panes()[0]).y + 42, "click", "--repeat", 3,
+        "--delay", 75, 1)
+    xdo("key", "ctrl+shift+c")
+    wait(lambda: clipboard().strip() == str(fixture), "selected terminal path")
     shown(fixture.name)
     button("Expand preview")
     shown("Shrink preview")
@@ -229,6 +256,16 @@ def exercise(out, fixture):
         time.sleep(1)
         capture("remote.png")
         button("Close preview")
+        click(0)
+        shutil.copyfile(ROOT / "docs/media/rollout-017.mp4", remote / "video.mp4")
+        copy("video.mp4")
+        shown("video.mp4")
+        shown("Play or pause")
+        shown("0:01")
+        button("Play or pause")
+        capture("video.png")
+        button("Close preview")
+        print("Verified video playback over the SSH connection")
         drag(0)
         shown("Upload to robot")
         win = window_id("Upload Files")
@@ -274,6 +311,8 @@ def main():
              f"TMPDIR={out}", "/app/bin/ghostty", "--config-default-files=false", "--gtk-single-instance=false",
              "--title=" + TITLE, "--gtk-opengl-debug=false", "--window-width=126", "--window-height=45",
              "--font-size=12", "--clipboard-write=allow", "--confirm-close-surface=false", "--undo-timeout=60s",
+             "--window-step-resize=true", "--keybind=ctrl+f2=toggle_quick_terminal",
+             "--quick-terminal-size=350px,960px", "--quick-terminal-position=bottom",
              "--keybind=ctrl+f3=toggle_secure_input", "--keybind=ctrl+f6=undo", "--keybind=ctrl+f7=redo",
              "--keybind=ctrl+f9=close_surface", "--command=/bin/bash"],
         ]:

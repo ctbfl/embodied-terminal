@@ -170,7 +170,7 @@ def selection(text):
         text = text[1:-1]
     if text.lower().startswith("file:"):
         return file_url(text), True
-    if (valid_path(text) and not text.endswith("/") and not re.match(r"^[^/]+:/", text)
+    if (valid_path(text) and not text.endswith("/") and not re.match(r"^[^/\s]+:", text)
             and (not text.startswith("~") or text.startswith("~/"))):
         return text, False
     return None, False

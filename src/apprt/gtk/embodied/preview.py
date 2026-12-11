@@ -269,17 +269,28 @@ class Preview:
         Gtk.FileDialog(title="Save a Copy", initial_name=self.name).save(self.window, None, chosen)
 
     def save(self, destination):
-        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
-            stage = Path(directory) / "copy"
-            with stage.open("xb") as output:
-                if self.remote:
-                    with open_remote(self.pane.session, self.target, self.remote.path, self.cancel) as source:
-                        source.copy(output)
-                else:
-                    with self.path.open("rb") as source:
-                        shutil.copyfileobj(source, output)
+        # The document portal allows staging a sibling file, but may
+        # reject a new subdirectory next to the chosen destination.
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete_on_close=False) as output:
+            if self.remote:
+                # The name may have been replaced since playback started.
+                self.pane.session.check(self.target)
+                self.remote.copy(output)
+            else:
+                with self.path.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+            output.close()
             if not self.cancel.is_set():
-                os.replace(stage, destination)
+                os.replace(output.name, destination)
+
+    def release(self):
+        if self.remote:
+            # Wait for the current SFTP read before closing the handle.
+            # Further reads see the cancellation flag under the same lock.
+            with self.remote.lock:
+                self.stack.close()
+        else:
+            self.stack.close()
 
     def close(self):
         if self.cancel.is_set():

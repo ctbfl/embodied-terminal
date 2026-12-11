@@ -285,7 +285,7 @@ class Pane:
         if self.preview is preview:
             self.preview = None
         if not preview.loading:
-            self.run(preview.stack.close, lambda _: None, self.alert)
+            self.run(preview.release, lambda _: None, self.alert)
 
     def present(self, path, local, anchor=None, kind=None):
         kind = kind or self.rules.renderer(path)
