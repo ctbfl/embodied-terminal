@@ -358,7 +358,7 @@ pub const Window = extern struct {
 
         // Set our window icon. We can't set this in the blueprint file
         // because its dependent on the build config.
-        self.as(gtk.Window).setIconName(build_config.bundle_id);
+        self.as(gtk.Window).setIconName(@import("../build/info.zig").application_id);
 
         // Initialize our actions
         self.initActionMap();
@@ -1625,6 +1625,7 @@ pub const Window = extern struct {
             return @intFromBool(true);
         }
 
+        Application.default().saveLayout();
         Application.default().history().pages(self, null, false);
         self.clearLabels(null);
         self.as(gtk.Window).destroy();
@@ -1635,6 +1636,7 @@ pub const Window = extern struct {
         _: *CloseConfirmationDialog,
         self: *Self,
     ) callconv(.c) void {
+        Application.default().saveLayout();
         Application.default().history().pages(self, null, false);
         self.clearLabels(null);
         self.as(gtk.Window).destroy();
@@ -1690,6 +1692,7 @@ pub const Window = extern struct {
                 if (core.child_exited) return;
             }
         }
+        if (self.getTabView().getNPages() == 1) Application.default().saveLayout();
         self.clearLabels(page);
         Application.default().history().pages(self, page, false);
     }

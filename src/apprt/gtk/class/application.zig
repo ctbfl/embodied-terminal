@@ -46,6 +46,7 @@ const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialo
 const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
 const OpenURI = @import("../portal.zig").OpenURI;
 const media = @import("../media.zig");
+const layout = @import("layout.zig");
 const History = @import("history.zig");
 const Overrides = @import("Overrides.zig");
 
@@ -667,7 +668,13 @@ pub const Application = extern struct {
         return &self.private().history;
     }
 
+    pub fn saveLayout(self: *Self) void {
+        if (self.private().config.get().@"window-save-state" != .always) return;
+        layout.save(self) catch |err| log.err("could not save terminal layout: {t}", .{err});
+    }
+
     fn quitNow(self: *Self) void {
+        self.saveLayout();
         self.history().clear();
         // Get all our windows and destroy them, forcing them to free.
         const list = gtk.Window.listToplevels();
@@ -2633,7 +2640,17 @@ const Action = struct {
         // necessary, but I don't want to risk a bug where on a slow machine
         // or something we quit immediately after starting up because there
         // was a delay in the event loop before we created a Window.
+        const first = !self.private().requested_window;
         self.private().requested_window = true;
+        if (first and parent == null and overrides.command == null and overrides.working_directory == null and
+            self.private().config.get().@"window-save-state" == .always)
+        {
+            const restored = layout.restore(self) catch |err| blk: {
+                log.err("could not restore terminal layout: {t}", .{err});
+                break :blk false;
+            };
+            if (restored) return;
+        }
 
         const win = Window.new(self, .{
             .title = overrides.title,
