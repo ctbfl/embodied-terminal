@@ -13,6 +13,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/apprt/gtk"))
+from embodied.session import Session
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -106,7 +110,15 @@ def login(binary, config, alias):
             session_id, shell_pid = (v.decode() for v in report.groups())
             record = (Path(registration) / str(pid)).read_text().split("\n")
             assert record == [alias, alias, session_id, "robot" if alias == "relay" else ""], record
-            yield fd, session_id, int(shell_pid)
+            pane = Session(registration, os.readlink(f"/proc/{pid}/fd/0"))
+            assert not pane.report("a" * 32 + "@" + shell_pid)
+            assert not pane.report(session_id + "/wrong")
+            assert pane.report(session_id + "@" + shell_pid)
+            assert not pane.report(session_id + "@1")
+            assert not pane.report(session_id + "/wrong\n")
+            assert pane.report(session_id + "/home")
+            assert pane.resolve().directory == "/home"
+            yield fd, session_id, pane
             os.write(fd, b"exit\n")
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and list(Path(registration).iterdir()):
@@ -121,7 +133,7 @@ if __name__ == "__main__":
     binary, root = map(lambda p: Path(p).resolve(), sys.argv[1:])
     with servers(root) as (config, port):
         for alias in ["robot", "jump", "relay"]:
-            with login(binary, config, alias) as (fd, session_id, shell_pid):
+            with login(binary, config, alias) as (fd, session_id, pane):
                 os.write(fd, b"""printf 'PORT=%s TERM=%s\\n' "${SSH_CONNECTION##* }" "$TERM"\n""")
                 read_until(fd, f"PORT={port} TERM=xterm-256color".encode())
                 assert Path(f"/tmp/embodied-ssh-{session_id}/s").is_socket()

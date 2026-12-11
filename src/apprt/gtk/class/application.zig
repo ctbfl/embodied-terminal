@@ -752,7 +752,10 @@ pub const Application = extern struct {
 
             .pwd => Action.pwd(target, value),
 
-            .ssh_pwd => return false,
+            .ssh_pwd => return switch (target) {
+                .app => false,
+                .surface => |s| s.rt_surface.gobj().sshPwd(value.pwd),
+            },
 
             .present_terminal => return Action.presentTerminal(target),
 

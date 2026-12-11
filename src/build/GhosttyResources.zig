@@ -243,6 +243,14 @@ fn addLinuxAppResources(
 ) !void {
     assert(cfg.target.result.os.tag == .linux);
 
+    const features = b.addInstallDirectory(.{
+        .source_dir = b.path("src/apprt/gtk/embodied"),
+        .install_dir = .prefix,
+        .install_subdir = "share/ghostty/embodied",
+        .include_extensions = &.{".py"},
+    });
+    try steps.append(b.allocator, &features.step);
+
     // Background:
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html
 

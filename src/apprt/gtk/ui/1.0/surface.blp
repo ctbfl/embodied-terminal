@@ -391,6 +391,36 @@ menu context_menu_model {
   }
 
   section {
+    item {
+      label: _("Set Temporary Pane Title…");
+      action: "embodied.label";
+      hidden-when: "action-missing";
+    }
+
+    submenu {
+      label: _("Copy SSH Directory Tracking Command");
+
+      item {
+        label: "Bash";
+        action: "embodied.track-bash";
+        hidden-when: "action-missing";
+      }
+
+      item {
+        label: "Zsh";
+        action: "embodied.track-zsh";
+        hidden-when: "action-missing";
+      }
+
+      item {
+        label: "Fish";
+        action: "embodied.track-fish";
+        hidden-when: "action-missing";
+      }
+    }
+  }
+
+  section {
     submenu {
       label: _("Split");
 

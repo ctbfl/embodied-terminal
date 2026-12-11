@@ -710,6 +710,12 @@ fn addGtk(
     const target = step.root_module.resolved_target.?;
     const optimize = step.root_module.optimize.?;
 
+    if (target.result.os.tag == .linux) {
+        step.root_module.linkSystemLibrary("python3-embed", .{ .use_pkg_config = .force });
+        step.root_module.linkSystemLibrary("pygobject-3.0", .{ .use_pkg_config = .force });
+        step.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied.c") });
+    }
+
     const gobject = b.lazyDependency("gobject", .{
         .target = target,
         .optimize = optimize,
