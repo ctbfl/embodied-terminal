@@ -34,6 +34,40 @@ label.url-overlay.right {
   border-radius: 6px 0px 0px 0px;
 }
 
+.pane-title-bar {
+  min-height: 21px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.85em;
+  font-weight: 500;
+}
+
+.pane-machine {
+  color: var(--accent-color);
+  font-family: monospace;
+}
+
+.pane-machine-dot {
+  min-width: 4px;
+  min-height: 4px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+entry.pane-title {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  box-shadow: none;
+}
+
+entry.pane-title:focus-within {
+  outline: none;
+}
+
 /*
  * GhosttySurface search overlay
  */

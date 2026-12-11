@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = @import("../../../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const adw = @import("adw");
@@ -17,6 +18,7 @@ const font = @import("../../../font/main.zig");
 const input = @import("../../../input.zig");
 const internal_os = @import("../../../os/main.zig");
 const renderer = @import("../../../renderer.zig");
+const ssh_session = @import("../../../cli/ssh_session.zig");
 const terminal = @import("../../../terminal/main.zig");
 const CoreSurface = @import("../../../Surface.zig");
 const gresource = @import("../build/gresource.zig");
@@ -626,6 +628,11 @@ pub const Surface = extern struct {
         /// The manually overridden title of this surface from `promptTitle`.
         title_override: ?[:0]const u8 = null,
 
+        /// The saved label shown in the pane's title bar.
+        pane_label: ?[:0]const u8 = null,
+        pane_machine_timer: ?c_uint = null,
+        pane_machine_query_pending: bool = false,
+
         /// The current focus state of the terminal based on the
         /// focus events.
         focused: bool = true,
@@ -732,7 +739,9 @@ pub const Surface = extern struct {
         drop_overlay: *gtk.Widget,
         progress_bar_overlay: *gtk.ProgressBar,
         error_page: *adw.StatusPage,
-        terminal_page: *gtk.Overlay,
+        terminal_page: *gtk.Box,
+        pane_machine: *gtk.Label,
+        pane_title: *gtk.Entry,
 
         /// The context for this surface (window, tab, or split)
         context: apprt.surface.NewSurfaceContext = .window,
@@ -1815,6 +1824,8 @@ pub const Surface = extern struct {
 
         const priv = self.private();
 
+        self.setPaneMachine(glib.getHostName());
+
         // Initialize some private fields so they aren't undefined
         priv.rt_surface = .{ .surface = self };
         priv.precision_scroll = false;
@@ -1894,6 +1905,7 @@ pub const Surface = extern struct {
         const priv = self.private();
 
         self.clearDesktopNotifications();
+        self.stopPaneMachineUpdates();
 
         if (priv.config) |v| {
             v.unref();
@@ -2006,6 +2018,10 @@ pub const Surface = extern struct {
         if (priv.title_override) |v| {
             glib.free(@ptrCast(@constCast(v)));
             priv.title_override = null;
+        }
+        if (priv.pane_label) |v| {
+            glib.free(@ptrCast(@constCast(v)));
+            priv.pane_label = null;
         }
         if (priv.overrides.command) |c| {
             c.deinit(alloc);
@@ -3461,6 +3477,9 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         self.updateMapped(true);
         self.updateOcclusion();
+        if (comptime builtin.os.tag == .linux) {
+            self.private().pane_machine_timer = glib.timeoutAddSeconds(1, queryPaneMachine, self);
+        }
     }
 
     fn renderSurfaceUnmap(
@@ -3469,6 +3488,7 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         self.updateMapped(false);
         self.updateOcclusion();
+        self.stopPaneMachineUpdates();
     }
 
     fn updateMapped(self: *Self, mapped: bool) void {
@@ -3706,6 +3726,136 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         const title = std.mem.span(title_ptr);
         self.setTitleOverride(if (title.len == 0) null else title);
+    }
+
+    fn stopPaneMachineUpdates(self: *Self) void {
+        const priv = self.private();
+        if (priv.pane_machine_timer) |timer| {
+            _ = glib.Source.remove(timer);
+            priv.pane_machine_timer = null;
+        }
+    }
+
+    fn setPaneMachine(self: *Self, name: [*:0]const u8) void {
+        const label = self.private().pane_machine;
+        if (std.mem.eql(u8, std.mem.span(label.getLabel()), std.mem.span(name))) return;
+        label.setLabel(name);
+        label.as(gtk.Widget).setTooltipText(name);
+    }
+
+    fn queryPaneMachine(data: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+        const priv = self.private();
+        if (priv.pane_machine_query_pending or self.windowSuspended()) return 1;
+        const surface = self.core() orelse return 1;
+        const tty = surface.getProcessInfo(.tty_name) orelse return 1;
+
+        // Inspect the foreground job on this PTY. Flatpak launches the shell
+        // on the host, so its PID namespace cannot inspect the shell directly.
+        const script =
+            \\jobs=$(LC_ALL=C /usr/bin/ps -t "$1" -o pid=,pgid=,tpgid=,comm= --sort=pid) || exit "$?"
+            \\while read -r pid group foreground name; do
+            \\  if [ "$name" = ssh ] && [ "$group" = "$foreground" ] &&
+            \\     { [ "$1" -ef "/proc/$pid/fd/0" ] || [ "$1" -ef "/proc/$pid/fd/1" ]; }; then
+            \\    exec /usr/bin/head -c 131072 "/proc/$pid/cmdline"
+            \\  fi
+            \\done <<EOF
+            \\$jobs
+            \\EOF
+        ;
+        const host = [_]?[*:0]const u8{ "/usr/bin/flatpak-spawn", "--host" };
+        const command = [_]?[*:0]const u8{ "/bin/sh", "-c", script, "pane-machine", tty, null };
+        const host_command = host ++ command;
+        const argv: [*]const ?[*:0]const u8 = if (internal_os.isFlatpak()) &host_command else &command;
+        var err: ?*glib.Error = null;
+        const process = gio.Subprocess.newv(@ptrCast(argv), .{ .stdout_pipe = true, .stderr_silence = true }, &err) orelse {
+            if (err) |e| {
+                defer e.free();
+                logWarnOnce("unable to check the pane's SSH process: {s}", .{e.f_message.?});
+            }
+            priv.pane_machine_timer = null;
+            return 0;
+        };
+        defer process.as(gobject.Object).unref();
+        priv.pane_machine_query_pending = true;
+        process.communicateAsync(null, null, paneMachineQueried, self.ref());
+        return 1;
+    }
+
+    fn paneMachineQueried(
+        object: ?*gobject.Object,
+        result: *gio.AsyncResult,
+        data: ?*anyopaque,
+    ) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+        defer self.unref();
+        const priv = self.private();
+        priv.pane_machine_query_pending = false;
+        const process: *gio.Subprocess = @ptrCast(object orelse unreachable);
+        var stdout: *glib.Bytes = undefined;
+        var err: ?*glib.Error = null;
+        if (process.communicateFinish(result, &stdout, null, &err) == 0) {
+            if (err) |e| {
+                defer e.free();
+                logWarnOnce("unable to read the pane's SSH process: {s}", .{e.f_message.?});
+            }
+            return;
+        }
+        defer stdout.unref();
+        if (priv.pane_machine_timer == null) return;
+        const machine = machine: {
+            if (process.getSuccessful() == 0) break :machine null;
+            var len: usize = 0;
+            const bytes = (stdout.getData(&len) orelse break :machine null)[0..len];
+            if (bytes.len == 0 or bytes[bytes.len - 1] != 0) break :machine null;
+            var words = std.mem.splitScalar(u8, bytes[0 .. bytes.len - 1], 0);
+            _ = words.next(); // Executable
+            var args: [256][]const u8 = undefined;
+            var count: usize = 0;
+            while (words.next()) |word| {
+                if (count == args.len) break :machine null;
+                args[count] = word;
+                count += 1;
+            }
+            break :machine ssh_session.sshMachine(args[0..count]);
+        };
+        if (machine) |name| {
+            var buf: [254]u8 = undefined;
+            const name_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{name}, 0) catch unreachable;
+            self.setPaneMachine(name_z);
+        } else {
+            self.setPaneMachine(glib.getHostName());
+        }
+    }
+
+    fn paneTitleLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
+        const priv = self.private();
+        const buffer = priv.pane_title.getBuffer();
+        const draft = std.mem.span(buffer.getText());
+        const title = std.mem.trim(u8, draft, &std.ascii.whitespace);
+        if (!std.mem.eql(u8, title, priv.pane_label orelse "")) {
+            if (priv.pane_label) |old| glib.free(@ptrCast(@constCast(old)));
+            priv.pane_label = if (title.len == 0) null else glib.ext.dupeZ(u8, title);
+        }
+        if (draft.len != title.len) buffer.setText(priv.pane_label orelse "", -1);
+    }
+
+    fn paneTitleActivate(_: *gtk.Entry, self: *Self) callconv(.c) void {
+        self.grabFocus();
+    }
+
+    fn paneTitleKeyPressed(
+        _: *gtk.EventControllerKey,
+        keyval: c_uint,
+        _: c_uint,
+        _: gdk.ModifierType,
+        self: *Self,
+    ) callconv(.c) c_int {
+        if (keyval != gdk.KEY_Escape) return 0;
+        const priv = self.private();
+        priv.pane_title.getBuffer().setText(priv.pane_label orelse "", -1);
+        self.grabFocus();
+        return 1;
     }
 
     fn searchStop(_: *SearchOverlay, self: *Self) callconv(.c) void {
@@ -3948,6 +4098,11 @@ pub const Surface = extern struct {
             class.bindTemplateChildPrivate("search_overlay", .{});
             class.bindTemplateChildPrivate("key_state_overlay", .{});
             class.bindTemplateChildPrivate("terminal_page", .{});
+            class.bindTemplateChildPrivate("pane_machine", .{});
+            class.bindTemplateChildPrivate("pane_title", .{});
+            class.bindTemplateCallback("pane_title_leave", &paneTitleLeave);
+            class.bindTemplateCallback("pane_title_activate", &paneTitleActivate);
+            class.bindTemplateCallback("pane_title_key_pressed", &paneTitleKeyPressed);
             class.bindTemplateChildPrivate("drop_target", .{});
             class.bindTemplateChildPrivate("surface_drop_target", .{});
             class.bindTemplateChildPrivate("drag_handle", .{});

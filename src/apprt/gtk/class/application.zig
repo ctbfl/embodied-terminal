@@ -1035,6 +1035,22 @@ pub const Application = extern struct {
             else => {},
         }
 
+        try writer.print(
+            \\.surface .pane-title-bar {{
+            \\  background-color: rgba({d},{d},{d},{d:.3});
+            \\  color: rgb({d},{d},{d});
+            \\}}
+            \\
+        , .{
+            config.background.r,
+            config.background.g,
+            config.background.b,
+            config.@"background-opacity",
+            config.foreground.r,
+            config.foreground.g,
+            config.foreground.b,
+        });
+
         const unfocused_fill: CoreConfig.Color = config.@"unfocused-split-fill" orelse config.background;
 
         try writer.print(
@@ -1055,6 +1071,9 @@ pub const Application = extern struct {
                 \\.window .split paned > separator {{
                 \\  color: rgb({[r]d},{[g]d},{[b]d});
                 \\  background: rgb({[r]d},{[g]d},{[b]d});
+                \\}}
+                \\.surface .pane-title-bar {{
+                \\  border-bottom-color: rgb({[r]d},{[g]d},{[b]d});
                 \\}}
                 \\
             , .{

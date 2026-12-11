@@ -59,7 +59,7 @@ pub fn registerReconnect(alloc: Allocator, destination: []const u8) !Session {
 }
 
 /// Keep the host as typed, before OpenSSH expands it through ~/.ssh/config.
-fn sshMachine(args: []const []const u8) ?[]const u8 {
+pub fn sshMachine(args: []const []const u8) ?[]const u8 {
     var index: usize = 0;
     while (index < args.len) : (index += 1) {
         const arg = args[index];
