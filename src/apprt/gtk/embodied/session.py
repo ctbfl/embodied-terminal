@@ -18,7 +18,7 @@ class Unconfirmed(Exception):
 
 
 def valid_path(value):
-    return bool(value) and len(value.encode()) <= 4096 and value.isprintable()
+    return bool(value) and value.isprintable() and len(value.encode()) <= 4096
 
 
 @dataclass(frozen=True)

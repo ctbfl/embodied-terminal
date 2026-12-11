@@ -15,6 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/apprt/gtk"))
 from embodied.session import Session
+from embodied.sftp import CHUNK, SFTP, open_remote
+from threading import Event
+import shlex
 
 
 def free_port():
@@ -129,6 +132,54 @@ def login(binary, config, alias):
             os.waitpid(pid, 0)
 
 
+def transfers(fd, session, directory):
+    target = session.resolve()
+    stop = Event()
+    source = directory / "日志 [example] 1.txt"
+    data = os.urandom(CHUNK + 17)
+    source.write_bytes(data)
+    remote = directory / "remote"
+    remote.mkdir()
+    (remote / ".hidden").mkdir()
+    (remote / "link").symlink_to(remote / ".hidden")
+    (remote / source.name).write_bytes(b"original")
+    os.write(fd, f"cd {shlex.quote(str(remote))} && echo DIR-$PWD\n".encode())
+    read_until(fd, re.escape(f"DIR-{remote}".encode()))
+
+    with SFTP(session, target, stop) as channel:
+        cwd = channel.cwd()
+        assert cwd == str(remote), cwd
+        assert channel.complete("", cwd) == ["link/"]
+        assert channel.complete(".", cwd) == [".hidden/"]
+        try:
+            channel.upload(source, cwd, lambda *_: stop.set())
+        except InterruptedError:
+            stop.clear()
+        else:
+            raise AssertionError("Upload did not stop")
+        assert not list(remote.glob(".embodied-*"))
+        destination = Path(channel.upload(source, cwd, lambda *_: None))
+        assert destination.name == f"{source.stem} 2.txt"
+        assert destination.read_bytes() == data
+        assert (remote / source.name).read_bytes() == b"original"
+
+    with open_remote(session, target, destination.name, stop) as stream:
+        assert stream.read(CHUNK - 12, 100) == data[CHUNK - 12:]
+        assert stream.read(0, len(data)) == data
+
+    video = remote / "large.mp4"
+    with video.open("wb") as file:
+        file.seek(104 * 1024 * 1024)
+        file.write(b"end")
+    with open_remote(session, target, str(video), stop) as stream:
+        video.rename(remote / "moved")
+        assert stream.read(stream.size - 3, 5) == b"end"
+        for block in range(17):
+            assert stream.read(block * CHUNK, 1) == b"\0"
+        assert len(stream.cache) == 16
+    print("Verified remote cwd, completion, cancellation, rename, bytes, seek and cache")
+
+
 if __name__ == "__main__":
     binary, root = map(lambda p: Path(p).resolve(), sys.argv[1:])
     with servers(root) as (config, port):
@@ -136,6 +187,8 @@ if __name__ == "__main__":
             with login(binary, config, alias) as (fd, session_id, pane):
                 os.write(fd, b"""printf 'PORT=%s TERM=%s\\n' "${SSH_CONNECTION##* }" "$TERM"\n""")
                 read_until(fd, f"PORT={port} TERM=xterm-256color".encode())
+                with tempfile.TemporaryDirectory(dir=config.parent) as folder:
+                    transfers(fd, pane, Path(folder))
                 assert Path(f"/tmp/embodied-ssh-{session_id}/s").is_socket()
             assert not Path(f"/tmp/embodied-ssh-{session_id}").exists()
             print(f"{alias} reached the final server, confirmed shell and cleaned up")
