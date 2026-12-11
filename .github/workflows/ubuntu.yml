@@ -38,7 +38,8 @@ jobs:
           test ! -e "$TMPDIR/app/files/zig"
           test ! -e "$TMPDIR/app/files/bin/pandoc"
           src=$(realpath "$TMPDIR/state/build/ghostty")
-          dbus-run-session -- flatpak build --talk-name=org.freedesktop.Flatpak \
+          xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
+            --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --talk-name=org.freedesktop.Flatpak \
             --filesystem="$TMPDIR" --build-dir="$src" --env="TMPDIR=$TMPDIR" \
             --env="ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig" "$TMPDIR/sdk" /app/zig/zig build test \
             --cache-dir "$TMPDIR/tests" -Dflatpak=true -Demit-docs=false -Dversion-string=0.1.1-dev.linux \
