@@ -281,9 +281,16 @@ def exercise(out, fixture):
         button("Done", win)
         xdo("windowfocus", "--sync", window)
         click(0)
+        copy(fixture.name)
+        shown(fixture.name)
+        wait(lambda: sum(n.get_name() == "robot" for n in nodes(app)) == 2,
+             "SSH badge and preview origin")
+        capture("remote-image.png")
+        button("Close preview")
+        click(0)
         shell("exit")
         wait(lambda: not find("robot"), "disconnect")
-        print("Verified remote preview, upload bytes, copied path and disconnect")
+        print("Verified upload bytes, copied path, remote image preview and disconnect")
 
 
 def main():
