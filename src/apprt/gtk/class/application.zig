@@ -880,9 +880,8 @@ pub const Application = extern struct {
                     return v.rt_surface.gobj().desktopEvent(@tagName(value.kind), color.ptr);
                 },
             },
-            .check_for_updates => return false,
             .undo, .redo => return try self.history().perform(action == .redo),
-            .toggle_visibility, .close_all_windows => {
+            .check_for_updates, .toggle_visibility, .close_all_windows => {
                 if (comptime builtin.os.tag != .linux) return false;
                 return embodied_action(@tagName(action)) != 0;
             },

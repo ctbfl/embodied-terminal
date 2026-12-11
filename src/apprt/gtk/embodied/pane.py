@@ -55,6 +55,7 @@ class Pane:
     panes = WeakSet()
     rules = None
     automation = None
+    updates = None
     run = staticmethod(background)
 
     def __init__(self, surface, render, title, machine, im, directory, tty, invoke):
@@ -86,6 +87,10 @@ class Pane:
             from .automation import Automation
             Pane.automation = Automation(Gio.Application.get_default(), self.panes)
         if Pane.rules is None:
+            app = Gio.Application.get_default()
+            check = Gio.SimpleAction.new("embodied-updates", None)
+            check.connect("activate", lambda *_: Pane.dispatch("check_for_updates"))
+            app.add_action(check)
             Pane.rules = Rules(Path(GLib.get_user_config_dir()) / "embodied-terminal" / "preview.json")
         self.clipboard = surface.get_clipboard()
         render.connect("notify::has-focus", self.focus_changed)
@@ -111,6 +116,12 @@ class Pane:
 
     @classmethod
     def dispatch(cls, name):
+        if name == "check_for_updates":
+            from .updates import Updates
+            if cls.updates is None:
+                cls.updates = Updates(cls.run)
+            cls.updates.present()
+            return True
         windows = {pane.root() for pane in cls.panes if not pane.closed and pane.root()}
         if not windows:
             return False
