@@ -46,6 +46,7 @@ const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialo
 const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
 const OpenURI = @import("../portal.zig").OpenURI;
 const media = @import("../media.zig");
+const History = @import("history.zig");
 const Overrides = @import("Overrides.zig");
 
 const log = std.log.scoped(.gtk_ghostty_application);
@@ -196,6 +197,7 @@ pub const Application = extern struct {
         /// should exit and the application should quit. This must
         /// only be set by the main loop thread.
         running: bool = false,
+        history: History = .{},
         original_opacity: ?f64 = null,
 
         /// True once we've told systemd that startup is complete. Reloads
@@ -458,6 +460,7 @@ pub const Application = extern struct {
     pub fn deinit(self: *Self) void {
         const alloc = self.allocator();
         const priv: *Private = self.private();
+        priv.history.clear();
         priv.config.unref();
         priv.winproto.deinit();
         priv.open_uri.deinit();
@@ -660,7 +663,12 @@ pub const Application = extern struct {
         dialog.present(parent);
     }
 
+    pub fn history(self: *Self) *History {
+        return &self.private().history;
+    }
+
     fn quitNow(self: *Self) void {
+        self.history().clear();
         // Get all our windows and destroy them, forcing them to free.
         const list = gtk.Window.listToplevels();
         defer list.free();
@@ -862,7 +870,8 @@ pub const Application = extern struct {
                     return v.rt_surface.gobj().desktopEvent(@tagName(value.kind), color.ptr);
                 },
             },
-            .check_for_updates, .undo, .redo => return false,
+            .check_for_updates => return false,
+            .undo, .redo => return try self.history().perform(action == .redo),
             .toggle_visibility, .close_all_windows => {
                 if (comptime builtin.os.tag != .linux) return false;
                 return embodied_action(@tagName(action)) != 0;
@@ -2666,6 +2675,8 @@ const Action = struct {
             .working_directory = overrides.working_directory,
             .title = overrides.title,
         });
+
+        if (parent != null) self.history().pages(win, null, true);
 
         // Estimate the initial window size before presenting so the window
         // manager can position it correctly.

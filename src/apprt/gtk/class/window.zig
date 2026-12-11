@@ -493,7 +493,13 @@ pub const Window = extern struct {
             .end => tab_view.getNPages(),
         };
 
-        // Add the page and select it
+        const page = self.insertTab(tab, position);
+        if (context == .tab) Application.default().history().pages(self, page, true);
+        return page;
+    }
+
+    pub fn insertTab(self: *Self, tab: *Tab, position: c_int) *adw.TabPage {
+        const tab_view = self.getTabView();
         const page = tab_view.insert(tab.as(gtk.Widget), position);
         tab_view.setSelectedPage(page);
 
@@ -1619,6 +1625,8 @@ pub const Window = extern struct {
             return @intFromBool(true);
         }
 
+        Application.default().history().pages(self, null, false);
+        self.clearLabels(null);
         self.as(gtk.Window).destroy();
         return @intFromBool(false);
     }
@@ -1627,6 +1635,8 @@ pub const Window = extern struct {
         _: *CloseConfirmationDialog,
         self: *Self,
     ) callconv(.c) void {
+        Application.default().history().pages(self, null, false);
+        self.clearLabels(null);
         self.as(gtk.Window).destroy();
     }
 
@@ -1641,6 +1651,8 @@ pub const Window = extern struct {
             log.warn("close confirmation called for non-existent page", .{});
             return;
         };
+        const window = ext.getAncestor(Self, tab_view.as(gtk.Widget)) orelse return;
+        window.rememberPage(page);
         tab_view.closePageFinish(page, @intFromBool(true));
     }
 
@@ -1658,6 +1670,30 @@ pub const Window = extern struct {
         tab_view.closePageFinish(page, @intFromBool(false));
     }
 
+    fn clearLabels(self: *Self, page: ?*adw.TabPage) void {
+        const view = self.getTabView();
+        for (0..@intCast(view.getNPages())) |i| {
+            const item = view.getNthPage(@intCast(i));
+            if (page != null and item != page) continue;
+            const tab = gobject.ext.cast(Tab, item.getChild()) orelse continue;
+            const tree = tab.getSurfaceTree() orelse continue;
+            var it = tree.iterator();
+            while (it.next()) |entry| entry.view.clearPaneTitle();
+        }
+    }
+
+    fn rememberPage(self: *Self, page: *adw.TabPage) void {
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
+        const tree = tab.getSurfaceTree() orelse return;
+        if (tree.nodes.len == 1) {
+            if (tree.nodes[0].leaf.core()) |core| {
+                if (core.child_exited) return;
+            }
+        }
+        self.clearLabels(page);
+        Application.default().history().pages(self, page, false);
+    }
+
     fn tabViewClosePage(
         _: *adw.TabView,
         page: *adw.TabPage,
@@ -1671,6 +1707,7 @@ pub const Window = extern struct {
         // If the tab says it doesn't need confirmation then we go ahead
         // and close immediately.
         if (!tab.getNeedsConfirmQuit()) {
+            self.rememberPage(page);
             priv.tab_view.closePageFinish(page, @intFromBool(true));
             return @intFromBool(true);
         }

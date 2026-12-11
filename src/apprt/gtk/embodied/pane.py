@@ -122,6 +122,12 @@ class Pane:
             return False
         return True
 
+    def detached(self, *_):
+        self.revision += 1
+        if self.preview:
+            self.preview.close()
+        return True
+
     def focus_changed(self, *_):
         self.revision += 1
         if self.preview and not self.preview.window and not self.render().has_focus():

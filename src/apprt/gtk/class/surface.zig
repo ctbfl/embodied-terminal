@@ -3926,6 +3926,14 @@ pub const Surface = extern struct {
         }
     }
 
+    pub fn clearPaneTitle(self: *Self) void {
+        const priv = self.private();
+        if (priv.pane_label) |old| glib.free(@ptrCast(@constCast(old)));
+        priv.pane_label = null;
+        priv.pane_title.getBuffer().setText("", 0);
+        _ = self.desktopEvent("detached", "");
+    }
+
     fn paneTitleLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
         const priv = self.private();
         const buffer = priv.pane_title.getBuffer();
