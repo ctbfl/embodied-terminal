@@ -1,0 +1,289 @@
+"""Drive a packaged GTK app on a private Xvfb display. See docs/ubuntu-parity.md."""
+
+import base64
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Atspi, Gdk, Gio, GLib, Gtk
+
+from ssh import servers
+
+ROOT = Path(__file__).resolve().parents[2]
+TITLE = "Embodied Terminal desktop test"
+LOCAL = socket.gethostname()
+
+
+def drag_source(path):
+    window = Gtk.Window(title="File drop fixture", default_width=240, default_height=130)
+    label = Gtk.Label(label="Drag test image")
+    window.set_child(label)
+    source = Gtk.DragSource(actions=Gdk.DragAction.COPY)
+    files = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(path))])
+    uri = GLib.Bytes.new((path.as_uri() + "\r\n").encode())
+    source.set_content(Gdk.ContentProvider.new_union([
+        Gdk.ContentProvider.new_for_bytes("text/uri-list", uri),
+        Gdk.ContentProvider.new_for_value(files),
+    ]))
+    label.add_controller(source)
+    window.present()
+    GLib.MainLoop().run()
+
+
+def wait(probe, description):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.1)
+    raise AssertionError(f"Timed out waiting for {description}")
+
+
+def nodes(node):
+    yield node
+    for index in range(node.get_child_count()):
+        if child := node.get_child_at_index(index):
+            yield from nodes(child)
+
+
+def bounds(node):
+    return node.get_extents(Atspi.CoordType.WINDOW)
+
+
+def xdo(*args):
+    return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
+
+
+def window_id(title):
+    return xdo("search", "--onlyvisible", "--name", "^" + title + "$").splitlines()[-1]
+
+
+def shell(text):
+    xdo("type", "--clearmodifiers", "--", text)
+    xdo("key", "Return")
+
+
+def clipboard():
+    value = []
+    Gdk.Display.get_default().get_clipboard().read_text_async(
+        None, lambda cb, result: value.append(cb.read_text_finish(result)))
+    context = GLib.MainContext.default()
+
+    def tick():
+        while context.pending():
+            context.iteration(False)
+        return value
+    return wait(tick, "clipboard")[0] or ""
+
+
+def copy(text):
+    encoded = base64.b64encode(text.encode()).decode()
+    shell(f"printf '\\033]52;c;%s\\007' {encoded}")
+    wait(lambda: clipboard().strip() == text, "OSC 52 clipboard")
+
+
+def exercise(out, fixture):
+    desktop = Atspi.get_desktop(0)
+    app = wait(lambda: next((a for i in range(desktop.get_child_count())
+                             if (a := desktop.get_child_at_index(i))
+                             and a.get_name().lower().startswith(("ghostty", "embodied"))
+                             and any(n.get_name() == TITLE for n in nodes(a))), None), "GTK startup")
+    window = window_id(TITLE)
+    xdo("windowfocus", "--sync", window)
+
+    def find(name):
+        return next((n for n in nodes(app) if n.get_name() == name), None)
+
+    def shown(name):
+        return wait(lambda: find(name), name)
+
+    def button(name, target=window):
+        rect = bounds(shown(name))
+        xdo("mousemove", "--window", target, rect.x + rect.width // 2, rect.y + rect.height // 2, "click", 1)
+
+    def panes():
+        return sorted((n for n in nodes(app) if n.get_name() == "Pane title"), key=lambda n: bounds(n).x)
+
+    def count(n):
+        wait(lambda: len(panes()) == n, f"{n} panes")
+
+    def click(index, title=False):
+        rect = bounds(panes()[index])
+        xdo("mousemove", "--window", window, rect.x + 60, rect.y + (16 if title else 180), "click", 1)
+
+    def capture(name):
+        subprocess.run(["import", "-window", "root", str(out / name)], check=True)
+
+    def marker(command):
+        path = out / "shell-result"
+        path.unlink(missing_ok=True)
+        shell(f"{command} > {shlex.quote(str(path))}")
+        return wait(lambda: path.exists() and path.read_text().strip(), command)
+
+    def drag(index):
+        rect = bounds(panes()[index])
+        xdo("mousemove", 1460, 190, "mousedown", 1, "sleep", 0.2, "mousemove", 1485, 210,
+            "sleep", 0.35, "mousemove", "--window", window, rect.x + 220, rect.y + 170,
+            "sleep", 0.35, "mousemove", "--window", window, rect.x + 190, rect.y + 170,
+            "sleep", 0.55, "mouseup", 1)
+        time.sleep(0.4)
+
+    count(1)
+    shown(LOCAL)
+    xdo("windowmove", window_id("File drop fixture"), 1345, 130)
+    time.sleep(0.6)
+    assert marker("echo $TERM") == "xterm-256color"
+    copy(str(fixture))
+    shown(fixture.name)
+    button("Expand preview")
+    shown("Shrink preview")
+    zoom = window_id(fixture.name)
+    xdo("windowfocus", "--sync", zoom)
+    button("Actual pixels", zoom)
+    shown("100%")
+    xdo("key", "ctrl+equal")
+    shown("125%")
+    shown("Save a Copy")
+    capture("zoom.png")
+    button("Shrink preview", zoom)
+    shown("Expand preview")
+    button("Close preview")
+    xdo("windowfocus", "--sync", window)
+    click(0)
+    shell("printf '\\033[2J\\033[H\\033]8;;%s:4:2#L4\\007PREVIEW FILE\\033]8;;\\007\\n' " +
+          shlex.quote(fixture.as_uri()))
+    time.sleep(0.4)
+    xdo("mousemove", "--window", window, 65, bounds(panes()[0]).y + 42, "click", 1)
+    shown(fixture.name)
+    button("Close preview")
+    print("Verified image zoom, shrink and OSC 8 file links")
+
+    click(0)
+    xdo("key", "ctrl+F3")
+    copy("$$x^2$$")
+    time.sleep(0.6)
+    assert not find("Expand preview")
+    xdo("key", "ctrl+F3")
+    copy("$$x^3$$")
+    shown("Formula")
+    time.sleep(1)
+    capture("math.png")
+    button("Close preview")
+    print("Verified clipboard suppression and formula preview")
+
+    xdo("key", "ctrl+shift+o")
+    count(2)
+    click(1)
+    pid = marker("echo $$")
+    click(1, True)
+    xdo("type", "  temporary  ")
+    xdo("key", "Return")
+    time.sleep(0.2)
+    assert Atspi.Text.get_text(panes()[1], 0, -1) == "temporary"
+    xdo("key", "ctrl+F9")
+    count(1)
+    xdo("key", "ctrl+F6")
+    count(2)
+    click(1)
+    assert marker("echo $$") == pid
+    assert not Atspi.Text.get_text(panes()[1], 0, -1)
+    xdo("key", "ctrl+F7")
+    count(1)
+    xdo("key", "ctrl+F6")
+    count(2)
+    print("Verified temporary titles and timed undo/redo of a live shell")
+
+    click(1)
+    local = out / "drop-result"
+    local.unlink(missing_ok=True)
+    xdo("type", "--clearmodifiers", "--", f"printf '%s' > {shlex.quote(str(local))} ")
+    drag(1)
+    xdo("key", "Return")
+    wait(local.exists, "local file drop")
+    assert Path(local.read_text()).read_bytes() == fixture.read_bytes()
+    print("Verified local drop with a space in the filename")
+
+    with servers(out) as (config, _):
+        click(0)
+        remote = config.parent / "remote"
+        remote.mkdir()
+        (remote / "remote.txt").write_text("Text from the final host.\n")
+        shell(f"ssh -F {shlex.quote(str(config))} robot")
+        shown("robot")
+        time.sleep(1)
+        assert marker(f"cd {shlex.quote(str(remote))} && pwd") == str(remote)
+        copy("remote.txt")
+        shown("remote.txt")
+        time.sleep(1)
+        capture("remote.png")
+        button("Close preview")
+        drag(0)
+        shown("Upload to robot")
+        win = window_id("Upload Files")
+        xdo("windowfocus", "--sync", win)
+        button("Upload", win)
+        destination = remote / fixture.name
+        wait(destination.exists, "remote file")
+        assert destination.read_bytes() == fixture.read_bytes()
+        button("Copy Paths", win)
+        assert clipboard() == str(destination)
+        capture("upload.png")
+        button("Done", win)
+        xdo("windowfocus", "--sync", window)
+        click(0)
+        shell("exit")
+        wait(lambda: not find("robot"), "disconnect")
+        print("Verified remote preview, upload bytes, copied path and disconnect")
+
+
+def main():
+    if os.environ.get("GDK_BACKEND") != "x11" or not os.environ.get("XAUTHORITY", "").startswith(
+            str(ROOT / "output") + "/"):
+        raise SystemExit("Run inside the private Xvfb display described in docs/ubuntu-parity.md")
+    if sys.argv[1] == "--drag":
+        drag_source(Path(sys.argv[2]))
+        return
+    app_id, directory = sys.argv[1:]
+    out = Path(directory).resolve()
+    if not out.is_relative_to(ROOT / "output"):
+        raise SystemExit("Use a project output directory")
+    fixture = out / "preview file.png"
+    shutil.copyfile(ROOT / "docs/media/notes.png", fixture)
+    Atspi.init()
+    with ExitStack() as stack:
+        log = stack.enter_context((out / "desktop-app.log").open("w"))
+        override = ["--app-path=" + os.environ["APP_FILES"]] if "APP_FILES" in os.environ else []
+        for command in [
+            [sys.executable, "-B", __file__, "--drag", str(fixture)],
+            ["flatpak", "run", *override, "--command=/usr/bin/env", "--share=ipc", "--socket=x11",
+             "--device=all", "--filesystem=home:ro", f"--filesystem={out}",
+             "--talk-name=org.freedesktop.Flatpak", "--cwd=" + str(ROOT), app_id, "GDK_BACKEND=x11",
+             f"XDG_CONFIG_HOME={out}/config", f"XDG_CACHE_HOME={out}/cache", f"XDG_STATE_HOME={out}/state",
+             f"TMPDIR={out}", "/app/bin/ghostty", "--config-default-files=false", "--gtk-single-instance=false",
+             "--title=" + TITLE, "--gtk-opengl-debug=false", "--window-width=126", "--window-height=45",
+             "--font-size=12", "--clipboard-write=allow", "--confirm-close-surface=false", "--undo-timeout=60s",
+             "--keybind=ctrl+f3=toggle_secure_input", "--keybind=ctrl+f6=undo", "--keybind=ctrl+f7=redo",
+             "--keybind=ctrl+f9=close_surface", "--command=/bin/bash"],
+        ]:
+            child = stack.enter_context(subprocess.Popen(command, stdout=log, stderr=log))
+            stack.callback(child.terminate)
+        exercise(out, fixture)
+    errors = [line for line in (out / "desktop-app.log").read_text().splitlines()
+              if any(word in line for word in ("Traceback (most recent call last)", "CRITICAL:", "panic:"))]
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    main()

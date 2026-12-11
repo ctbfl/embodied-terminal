@@ -5,19 +5,20 @@ import os
 import re
 import select
 import socket
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/apprt/gtk"))
-from embodied.session import Session
+from embodied.session import Session, Unconfirmed
 from embodied.sftp import CHUNK, SFTP, open_remote
-from threading import Event
-import shlex
 
 
 def free_port():
@@ -27,7 +28,7 @@ def free_port():
 
 
 @contextmanager
-def servers(root):
+def servers(root, sftp=True):
     target, gateway = free_port(), free_port()
     assert target != gateway
     with ExitStack() as resources:
@@ -71,7 +72,7 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 UsePAM no
 AllowUsers {getpass.getuser()}
-Subsystem sftp internal-sftp
+{"Subsystem sftp internal-sftp" if sftp else ""}
 """)
             log = resources.enter_context((root / f"sshd-{port}.log").open("w"))
             daemon = resources.enter_context(subprocess.Popen(
@@ -132,6 +133,14 @@ def login(binary, config, alias):
             os.waitpid(pid, 0)
 
 
+def unavailable(session):
+    try:
+        with SFTP(session, session.resolve()):
+            raise AssertionError("Opened an unexpected file transfer connection")
+    except ConnectionError:
+        pass
+
+
 def transfers(fd, session, directory):
     target = session.resolve()
     stop = Event()
@@ -163,6 +172,16 @@ def transfers(fd, session, directory):
         assert destination.read_bytes() == data
         assert (remote / source.name).read_bytes() == b"original"
 
+    def simultaneous_upload(_):
+        with SFTP(session, target) as channel:
+            return Path(channel.upload(source, cwd, lambda *_: None))
+
+    with ThreadPoolExecutor(2) as pool:
+        paths = list(pool.map(simultaneous_upload, range(2)))
+    assert {p.name for p in paths} == {f"{source.stem} {i}.txt" for i in (3, 4)}
+    assert all(p.read_bytes() == data for p in paths)
+    assert not list(remote.glob(".embodied-*"))
+
     with open_remote(session, target, destination.name, stop) as stream:
         assert stream.read(CHUNK - 12, 100) == data[CHUNK - 12:]
         assert stream.read(0, len(data)) == data
@@ -177,6 +196,24 @@ def transfers(fd, session, directory):
         for block in range(17):
             assert stream.read(block * CHUNK, 1) == b"\0"
         assert len(stream.cache) == 16
+        stop.set()
+        try:
+            stream.read(0, 1)
+        except InterruptedError:
+            stop.clear()
+        else:
+            raise AssertionError("Cancelled video read succeeded")
+
+    # A different foreground job may be an interactive SSH session nested
+    # in the remote shell. Never preview against the previous directory.
+    os.write(fd, b"echo START-$$; sleep 1; echo DONE-$$\n")
+    read_until(fd, rb"START-[0-9]+")
+    try:
+        with open_remote(session, target, destination.name, stop):
+            raise AssertionError("Automatic preview opened behind a foreground job")
+    except Unconfirmed:
+        pass
+    read_until(fd, rb"DONE-[0-9]+")
     print("Verified remote cwd, completion, cancellation, rename, bytes, seek and cache")
 
 
@@ -189,6 +226,18 @@ if __name__ == "__main__":
                 read_until(fd, f"PORT={port} TERM=xterm-256color".encode())
                 with tempfile.TemporaryDirectory(dir=config.parent) as folder:
                     transfers(fd, pane, Path(folder))
-                assert Path(f"/tmp/embodied-ssh-{session_id}/s").is_socket()
+                socket_path = Path(f"/tmp/embodied-ssh-{session_id}/s")
+                assert socket_path.is_socket()
+                moved = socket_path.with_name("unavailable")
+                socket_path.rename(moved)
+                try:
+                    unavailable(pane)
+                finally:
+                    moved.rename(socket_path)
+
             assert not Path(f"/tmp/embodied-ssh-{session_id}").exists()
             print(f"{alias} reached the final server, confirmed shell and cleaned up")
+    with servers(root, sftp=False) as (config, _):
+        with login(binary, config, "robot") as (_, _, pane):
+            unavailable(pane)
+        print("Missing SFTP subsystem rejected")

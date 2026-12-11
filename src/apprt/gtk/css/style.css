@@ -34,6 +34,11 @@ label.url-overlay.right {
   border-radius: 6px 0px 0px 0px;
 }
 
+.embodied-preview {
+  background-color: var(--window-bg-color);
+  color: var(--window-fg-color);
+}
+
 .pane-title-bar {
   min-height: 21px;
   padding: 0 8px;

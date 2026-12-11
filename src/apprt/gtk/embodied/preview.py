@@ -92,7 +92,7 @@ class Preview:
     def build(self):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, overflow=Gtk.Overflow.HIDDEN)
         self.box.add_css_class("card")
-        self.box.add_css_class("background")
+        self.box.add_css_class("embodied-preview")
         self.header = Gtk.Box(spacing=4, margin_start=12, margin_end=4, margin_top=4)
         title = Gtk.Label(label=self.name, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE,
                           tooltip_text=self.text, max_width_chars=36)
@@ -106,7 +106,7 @@ class Preview:
         self.header.append(self.save_button)
         self.expand = button("view-fullscreen-symbolic", "Expand preview", self.toggle)
         self.header.append(self.expand)
-        self.header.append(button("window-close-symbolic", "Close preview", self.close))
+        self.header.append(button("window-close-symbolic", "Close preview", lambda: GLib.idle_add(self.close)))
         self.box.append(self.header)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True,
                                overflow=Gtk.Overflow.HIDDEN)
@@ -207,6 +207,12 @@ class Preview:
         self.expand.update_property([Gtk.AccessibleProperty.LABEL], [label])
 
     def toggle(self):
+        # Finish the pointer event before reparenting the widget that received it.
+        GLib.idle_add(self.move)
+
+    def move(self):
+        if self.cancel.is_set():
+            return
         if self.window:
             self.window.set_child(None)
             self.window.destroy()
