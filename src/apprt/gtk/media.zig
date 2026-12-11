@@ -134,29 +134,43 @@ fn mediaFileError(
 }
 
 test "bellMediaFile reuses one MediaFile per path" {
-    // Regression guard for the audio-bell thread leak: each bell must replay a
-    // single cached MediaFile, not allocate a fresh GStreamer pipeline (which
-    // leaked gstglcontext/gldisplay-event threads) per ring. We assert the
-    // reuse contract of bellMediaFile directly; this needs no display and no
-    // playback (MediaFile is lazy), only that the path comparison drives reuse.
     const testing = std.testing;
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
 
-    // The files need not exist: MediaFile only records the path until played.
-    const path_a: [:0]const u8 = "/tmp/ghostty-bell-test-a.oga";
-    const path_b: [:0]const u8 = "/tmp/ghostty-bell-test-b.oga";
+    // fromFilename requires a readable file. Write 100 ms of silent
+    // unsigned 8-bit mono PCM at 8 kHz for each of the two paths.
+    const wav = "RIFF\x44\x03\x00\x00WAVEfmt \x10\x00\x00\x00" ++
+        "\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00" ++
+        "data\x20\x03\x00\x00" ++ @as([800]u8, @splat(0x80));
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var current: ?*gtk.MediaFile = null;
+    defer if (current) |file| file.unref();
 
-    var current = bellMediaFile(null, path_a, false) orelse return error.SkipZigTest;
-    const first = current;
-    try testing.expect(isForPath(current, path_a));
+    for ([_][]const u8{ "a.wav", "b.wav" }) |name| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = wav });
+        const path = try tmp.dir.realPathFileAlloc(testing.io, name, testing.allocator);
+        defer testing.allocator.free(path);
 
-    // Same path => identical object (the leak regression is rebuilding here).
-    current = bellMediaFile(current, path_a, false).?;
-    try testing.expectEqual(first, current);
+        current = bellMediaFile(current, path, false);
+        const file = current orelse return error.BellFileUnavailable;
+        try testing.expect(isForPath(file, path));
 
-    // Changed path => rebuilt object targeting the new path (old one freed).
-    current = bellMediaFile(current, path_b, false) orelse return error.SkipZigTest;
-    try testing.expect(isForPath(current, path_b));
-    try testing.expect(!isForPath(current, path_a));
+        // A repeated bell must reuse the existing GStreamer pipeline.
+        current = bellMediaFile(current, path, false);
+        try testing.expectEqual(file, current);
 
-    current.unref();
+        // GTK begins preparing the stream during construction. Let the
+        // main context complete that work before replacing or releasing it.
+        const stream = file.as(gtk.MediaStream);
+        const deadline = glib.getMonotonicTime() + 10 * std.time.us_per_s;
+        while (stream.isPrepared() == 0) {
+            if (stream.getError()) |err| {
+                testing.failPrint("Bell stream failed to load: {s}\n", .{err.f_message orelse "unknown error"});
+                return error.BellStreamFailed;
+            }
+            if (glib.getMonotonicTime() >= deadline) return error.BellPrepareTimeout;
+            if (glib.MainContext.iteration(null, 0) == 0) glib.usleep(1000);
+        }
+    }
 }
