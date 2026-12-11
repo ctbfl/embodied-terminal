@@ -4,6 +4,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <pygobject.h>
+#include <gio/gio.h>
 
 static PyObject *pane_type;
 
@@ -64,6 +65,26 @@ void embodied_detach(PyObject *pane) {
 int embodied_event(PyObject *pane, const char *method, const char *text, double x, double y) {
     PyGILState_STATE state = PyGILState_Ensure();
     PyObject *result = PyObject_CallMethod(pane, method, "sdd", text, x, y);
+    int handled = result ? PyObject_IsTrue(result) : -1;
+    if (handled < 0) PyErr_Print();
+    Py_XDECREF(result);
+    PyGILState_Release(state);
+    return handled != 0;
+}
+
+// Preserve file boundaries, including paths with embedded newlines, until
+// the upload controller has decided whether to claim this drop.
+int embodied_drop(PyObject *pane, GSList *list, GFile *single) {
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *files = PyList_New(single ? 1 : g_slist_length(list));
+    if (single) PyList_SET_ITEM(files, 0, pygobject_new(G_OBJECT(single)));
+    Py_ssize_t index = 0;
+    for (; list; list = list->next) {
+        PyObject *file = pygobject_new(G_OBJECT(list->data));
+        PyList_SET_ITEM(files, index, file);
+        index++;
+    }
+    PyObject *result = PyObject_CallMethod(pane, "drop", "N", files);
     int handled = result ? PyObject_IsTrue(result) : -1;
     if (handled < 0) PyErr_Print();
     Py_XDECREF(result);

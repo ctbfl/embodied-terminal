@@ -79,6 +79,13 @@ class Pane:
         surface.insert_action_group("embodied", self.actions)
         self.action("label", self.edit_title)
         self.action("settings", self.settings)
+        self.action("upload", self.choose_upload)
+        self.destinations = {}
+        self.drag_hint = None
+        motion = Gtk.DropControllerMotion()
+        motion.connect("enter", self.drag_enter)
+        motion.connect("leave", self.drag_leave)
+        surface.add_controller(motion)
         for shell in ("bash", "zsh", "fish"):
             self.action("track-" + shell, lambda shell=shell: self.track(shell))
 
@@ -293,3 +300,47 @@ class Pane:
         search.connect("activate", insert)
         refresh()
         window.present()
+
+    def needs_upload(self):
+        return (self.machine().get_label() != GLib.get_host_name()
+                or next(self.session.registrations(), None) is not None)
+
+    def drag_enter(self, controller, *_):
+        drop = controller.get_drop()
+        if not drop or self.drag_hint or not self.needs_upload():
+            return
+        formats = drop.get_formats()
+        if not (formats.contain_gtype(Gdk.FileList) or formats.contain_mime_type("text/uri-list")):
+            return
+        host = self.machine().get_label()
+        self.drag_hint = Gtk.Label(label=f"Upload to {host}    ·    Alt to paste paths",
+                                   halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.drag_hint.add_css_class("osd")
+        self.drag_hint.set_can_target(False)
+        self.render().get_ancestor(Gtk.Overlay).add_overlay(self.drag_hint)
+
+    def drag_leave(self, *_):
+        if self.drag_hint:
+            self.render().get_ancestor(Gtk.Overlay).remove_overlay(self.drag_hint)
+            self.drag_hint = None
+
+    def drop(self, files):
+        self.drag_leave()
+        if not self.needs_upload():
+            return False
+        from .upload import Upload
+        Upload(self, files)
+        return True
+
+    def choose_upload(self):
+        from .upload import Upload
+
+        def chosen(dialog, result):
+            try:
+                files = dialog.open_multiple_finish(result)
+            except GLib.Error as error:
+                if not error.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
+                    self.alert(error)
+                return
+            Upload(self, files)
+        Gtk.FileDialog(title="Upload Files").open_multiple(self.root(), None, chosen)

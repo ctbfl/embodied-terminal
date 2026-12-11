@@ -50,6 +50,7 @@ const DesktopNotifications = @import("../desktop_notifications.zig");
 const log = std.log.scoped(.gtk_ghostty_surface);
 
 extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, directory: [*:0]const u8, tty: [*:0]const u8) *anyopaque;
+extern fn embodied_drop(pane: *anyopaque, list: ?*glib.SList, file: ?*gio.File) c_int;
 extern fn embodied_detach(pane: *anyopaque) void;
 extern fn embodied_event(pane: *anyopaque, method: [*:0]const u8, text: [*:0]const u8, x: f64, y: f64) c_int;
 
@@ -2806,13 +2807,20 @@ pub const Surface = extern struct {
     }
 
     fn dtDrop(
-        _: *gtk.DropTarget,
+        target: *gtk.DropTarget,
         value: *gobject.Value,
         _: f64,
         _: f64,
         self: *Self,
     ) callconv(.c) c_int {
         const alloc = Application.default().allocator();
+
+        const upload = if (comptime builtin.os.tag == .linux) blk: {
+            if (target.as(gtk.EventController).getCurrentEvent()) |event| {
+                if (gtk_key.translateMods(event.getModifierState()).alt) break :blk null;
+            }
+            break :blk self.private().embodied;
+        } else null;
 
         if (ext.gValueHolds(value, gdk.FileList.getGObjectType())) {
             var stream: std.Io.Writer.Allocating = .init(alloc);
@@ -2827,6 +2835,7 @@ pub const Surface = extern struct {
                 break :list fl.getFiles();
             };
             defer if (list) |v| v.free();
+            if (upload) |pane| if (embodied_drop(pane, list, null) != 0) return 1;
 
             {
                 var current: ?*glib.SList = list;
@@ -2859,6 +2868,7 @@ pub const Surface = extern struct {
         if (ext.gValueHolds(value, gio.File.getGObjectType())) {
             const object = value.getObject() orelse return 0;
             const file = gobject.ext.cast(gio.File, object) orelse return 0;
+            if (upload) |pane| if (embodied_drop(pane, null, file) != 0) return 1;
             const path = file.getPath() orelse return 0;
             var stream: std.Io.Writer.Allocating = .init(alloc);
             defer stream.deinit();
