@@ -2976,7 +2976,7 @@ keybind: Keybinds = .{},
 ///     (Available since: 1.2.0)
 ///
 ///   * `ssh-mouse-cleanup` - Reset interactive terminal input modes if SSH
-///     disconnects. Enabled by default on macOS.
+///     disconnects. Enabled by default on macOS and Linux.
 ///
 ///   * `path` - Add Ghostty's binary directory to PATH. This ensures the `ghostty`
 ///     command is available in the shell even if shell init scripts reset PATH.
@@ -8896,7 +8896,7 @@ pub const ShellIntegrationFeatures = packed struct {
     sudo: bool = false,
     title: bool = true,
     @"ssh-env": bool = false,
-    @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos,
+    @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos or builtin.os.tag == .linux,
     @"ssh-terminfo": bool = false,
     path: bool = true,
 };

@@ -669,10 +669,13 @@ const Subprocess = struct {
 
         // Add our binary to the path if we can find it.
         ghostty_path: {
-            // Skip this for flatpak since host cannot reach them
+            // The host shell can only reach the CLI installed in shared resources.
             if ((comptime build_config.flatpak) and
                 internal_os.isFlatpak())
             {
+                if (cfg.resources_dir) |base| {
+                    try env.put("GHOSTTY_BIN_DIR", try std.fs.path.join(alloc, &.{ base, "host" }));
+                }
                 break :ghostty_path;
             }
 
@@ -770,9 +773,13 @@ const Subprocess = struct {
 
             // Always set up shell features (GHOSTTY_SHELL_FEATURES). These are
             // used by both automatic and manual shell integrations.
+            var features = cfg.shell_integration_features;
+            // The host helper only implements SSH actions. Don't expose it
+            // as a general-purpose terminal executable on the user's PATH.
+            if (build_config.flatpak and internal_os.isFlatpak()) features.path = false;
             try shell_integration.setupFeatures(
                 &env,
-                cfg.shell_integration_features,
+                features,
                 cfg.cursor_blink orelse true,
             );
 

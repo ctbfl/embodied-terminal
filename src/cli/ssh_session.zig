@@ -1,4 +1,4 @@
-//! Per-pane SSH registration and connection reuse for the macOS app.
+//! Per-pane SSH registration and connection reuse for desktop terminals.
 const std = @import("std");
 const builtin = @import("builtin");
 const global = @import("../global.zig");
@@ -27,7 +27,7 @@ pub const Session = struct {
 };
 
 pub fn isEnabled() bool {
-    if (comptime builtin.os.tag != .macos) return false;
+    if (comptime builtin.os.tag != .macos and builtin.os.tag != .linux) return false;
     return global.environ().getPosix("GHOSTTY_SSH_SESSION_DIR") != null;
 }
 
@@ -230,7 +230,15 @@ fn prepareManagedSession(
     const bootstrap = try alloc.print(
         \\exec /bin/sh -c 'printf "\033]7;ghostty-ssh-cwd://%s@%s\007" "$1" "$$"; exec "${{SHELL:-/bin/sh}}" -l' embodied {s}
     , .{id});
-    const command = if (route.relay) |inner| try relayCommand(alloc, socket_dir, bootstrap, inner) else bootstrap;
+    // The gateway can share a filesystem with this machine (including
+    // a loopback jump). Keep the two Linux control sockets distinct.
+    const command = if (route.relay) |inner| relay: {
+        const inner_dir = if (builtin.os.tag == .linux)
+            try alloc.print("{s}-relay", .{socket_dir})
+        else
+            socket_dir;
+        break :relay try relayCommand(alloc, inner_dir, bootstrap, inner);
+    } else bootstrap;
     const argv = try std.mem.concat(alloc, []const u8, &.{
         &.{ssh},
         env_opts,
@@ -317,7 +325,7 @@ fn registerDestination(
     id: []const u8,
     managed: ?ManagedSession,
 ) ?[]const u8 {
-    if (comptime builtin.os.tag != .macos) return null;
+    if (comptime builtin.os.tag != .macos and builtin.os.tag != .linux) return null;
     const directory = global.environ().getPosix("GHOSTTY_SSH_SESSION_DIR") orelse return null;
     if (!std.fs.path.isAbsolute(directory)) return null;
     std.Io.Dir.cwd().createDir(global.io(), directory, .fromMode(0o700)) catch |err| switch (err) {

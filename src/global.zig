@@ -51,8 +51,8 @@ pub const InitOpts = union(enum) {
     },
 };
 
-/// Initialize the global state.
-pub fn init(opts: InitOpts) !void {
+/// Initialize just the allocator, environment and IO for host-side tools.
+pub fn initProcess(opts: InitOpts) !void {
     // Initialize ourself to nothing so we don't have any extra state.
     // IMPORTANT: this MUST be initialized before any log output because
     // the log function uses the global state.
@@ -84,7 +84,7 @@ pub fn init(opts: InitOpts) !void {
         .resources_dir = .{},
     };
     const self = &state.?;
-    errdefer deinit();
+    errdefer deinitProcess();
 
     self.gpa = gpa: {
         // Use the libc allocator if it is available because it is WAY
@@ -122,6 +122,13 @@ pub fn init(opts: InitOpts) !void {
 
     // Discover and save the temporary directory path
     self.tmp_dir_path = try allocTmpDir(self.alloc, self.environ);
+}
+
+/// Initialize the global state.
+pub fn init(opts: InitOpts) !void {
+    try initProcess(opts);
+    const self = &state.?;
+    errdefer deinit();
 
     // We first try to parse any action that we may be executing.
     // Tool binaries (ghostty-bench, ghostty-gen) have their own action
@@ -236,6 +243,11 @@ pub fn deinit() void {
 
     // Flush our crash logs
     crash.deinit();
+    deinitProcess();
+}
+
+pub fn deinitProcess() void {
+    const self = &state.?;
 
     // Release our tmp_dir_path if needed
     if (self.tmp_dir_path) |td| freeTmpDir(self.alloc, td);

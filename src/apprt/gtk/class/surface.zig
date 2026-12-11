@@ -630,6 +630,7 @@ pub const Surface = extern struct {
 
         /// The saved label shown in the pane's title bar.
         pane_label: ?[:0]const u8 = null,
+        ssh_session_dir: ?[:0]u8 = null,
         pane_machine_timer: ?c_uint = null,
         pane_machine_query_pending: bool = false,
 
@@ -1623,6 +1624,21 @@ pub const Surface = extern struct {
             _ = env.orderedRemove("LANG");
         }
 
+        if (comptime builtin.os.tag == .linux) {
+            const priv = self.private();
+            if (priv.ssh_session_dir == null) {
+                // The Flatpak cache directory is shared with host-launched
+                // shells. Its /tmp and PID namespace are private.
+                const cache = glib.getUserCacheDir();
+                if (glib.mkdirWithParents(cache, 0o700) != 0) return error.SSHCacheUnavailable;
+                const path = try std.fmt.allocPrintSentinel(alloc, "{s}/embodied-ssh-XXXXXX", .{cache}, 0);
+                errdefer alloc.free(path);
+                if (glib.mkdtemp(path.ptr) == null) return error.SSHSessionDirectoryUnavailable;
+                priv.ssh_session_dir = path;
+            }
+            try env.put("GHOSTTY_SSH_SESSION_DIR", priv.ssh_session_dir.?);
+        }
+
         // Don't leak these GTK environment variables to child processes.
         _ = env.orderedRemove("GDK_DEBUG");
         _ = env.orderedRemove("GDK_DISABLE");
@@ -2018,6 +2034,13 @@ pub const Surface = extern struct {
         if (priv.title_override) |v| {
             glib.free(@ptrCast(@constCast(v)));
             priv.title_override = null;
+        }
+        if (priv.ssh_session_dir) |dir| {
+            std.Io.Dir.cwd().deleteTree(global.io(), dir) catch |err| {
+                log.warn("failed to remove SSH session directory: {t}", .{err});
+            };
+            alloc.free(dir);
+            priv.ssh_session_dir = null;
         }
         if (priv.pane_label) |v| {
             glib.free(@ptrCast(@constCast(v)));
