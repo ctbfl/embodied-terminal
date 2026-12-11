@@ -2310,6 +2310,28 @@ pub const Surface = extern struct {
     pub fn setCellSize(self: *Self, width: u32, height: u32) void {
         self.private().cell_size = .{ .width = width, .height = height };
         self.syncSplitMinSize();
+        self.queueResizeIncrements();
+    }
+
+    pub fn queueResizeIncrements(self: *Self) void {
+        const config = self.private().config orelse return;
+        if (!config.get().@"window-step-resize") return;
+        // GDK writes WM_NORMAL_HINTS during size allocation. Wait until
+        // it has committed the new minimum size before adding increments.
+        _ = glib.idleAddOnce(idleResizeIncrements, self.ref());
+    }
+
+    fn idleResizeIncrements(ud: ?*anyopaque) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return));
+        defer self.unref();
+        const cell = self.private().cell_size orelse return;
+        const window = ext.getAncestor(@import("window.zig").Window, self.as(gtk.Widget)) orelse return;
+        if (window.getActiveSurface() != self) return;
+        switch (window.winproto().*) {
+            .x11 => |*x11| if (@hasDecl(@TypeOf(x11.*), "setResizeIncrements"))
+                x11.setResizeIncrements(cell.width, cell.height),
+            else => {},
+        }
     }
 
     /// Update the smallest size that this surface can be resized to within
@@ -2959,6 +2981,7 @@ pub const Surface = extern struct {
 
         // Bell state and desktop notifications clear when we gain focus.
         if (focused) {
+            self.queueResizeIncrements();
             self.setBellRinging(false);
             self.clearDesktopNotifications();
         }

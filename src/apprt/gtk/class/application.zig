@@ -859,7 +859,13 @@ pub const Application = extern struct {
                 var applied = config.get().*;
                 const original = self.private().original_opacity;
                 const opacity = applied.@"background-opacity";
-                applied.@"background-opacity" = if (original) |v| @floatCast(v) else if (opacity < 1) 1 else 0.85;
+                if (original == null and opacity >= 1) return false;
+                if (target == .surface) {
+                    const widget = target.surface.rt_surface.gobj().as(gtk.Widget);
+                    const window = ext.getAncestor(Window, widget) orelse return false;
+                    if (window.as(gtk.Window).isFullscreen() != 0) return false;
+                }
+                applied.@"background-opacity" = if (original) |v| @floatCast(v) else 1;
                 try self.core().updateConfig(self.rt(), &applied);
                 self.private().original_opacity = if (original == null) opacity else null;
             },

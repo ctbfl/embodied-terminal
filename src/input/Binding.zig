@@ -753,9 +753,7 @@ pub const Action = union(enum) {
 
     /// Close all windows.
     ///
-    /// WARNING: This action has been deprecated and has no effect on either
-    /// Linux or macOS. Users are instead encouraged to use `all:close_window`
-    /// instead.
+    /// On macOS, use `all:close_window` instead.
     close_all_windows,
 
     /// Maximize or unmaximize the current window.
@@ -777,18 +775,14 @@ pub const Action = union(enum) {
     ///
     /// Terminal windows always start as normal (not float-on-top) windows.
     ///
-    /// Only implemented on macOS.
+    /// Available on macOS and X11 window managers that support EWMH.
     toggle_window_float_on_top,
 
     /// Toggle secure input mode.
     ///
-    /// This is used to prevent apps from monitoring your keyboard input
-    /// when entering passwords or other sensitive information.
-    ///
-    /// This applies to the entire application, not just the focused terminal.
-    /// You must manually untoggle it or quit Ghostty entirely to disable it.
-    ///
-    /// Only implemented on macOS, as this uses a built-in system API.
+    /// On macOS this enables system-wide secure keyboard entry.
+    /// On GTK this requests private input and suspends automatic clipboard
+    /// previews. It cannot prevent other applications from monitoring input.
     toggle_secure_input,
 
     /// Toggle mouse reporting on or off.
@@ -840,10 +834,8 @@ pub const Action = union(enum) {
     ///     restored when the application is restarted on systems that support
     ///     window restoration like macOS.
     ///
-    ///   - On Linux, the quick terminal is only supported on Wayland and not
-    ///     X11, and only on Wayland compositors that support the `wlr-layer-shell-v1`
-    ///     protocol. In practice, this means that only GNOME users would not be
-    ///     able to use this feature.
+    ///   - Wayland compositors without layer shell control the placement
+    ///     and stacking of the quick terminal like a regular window.
     ///
     ///   - On Linux, slide-in animations are only supported on KDE, and when
     ///     the "Sliding Popups" KWin plugin is enabled.
@@ -869,8 +861,6 @@ pub const Action = union(enum) {
     /// to the next application as determined by the OS.
     ///
     /// Note: When the focused surface is fullscreen, this method does nothing.
-    ///
-    /// Only implemented on macOS.
     toggle_visibility,
 
     /// Toggle the window background opacity between transparent and opaque.
@@ -879,13 +869,9 @@ pub const Action = union(enum) {
     ///
     /// When `background-opacity` is less than 1, this action will either make
     /// the window transparent or not depending on its current transparency state.
-    ///
-    /// Only implemented on macOS.
     toggle_background_opacity,
 
-    /// Check for updates.
-    ///
-    /// Only implemented on macOS.
+    /// Check for updates. On Linux this uses the signed Flatpak origin.
     check_for_updates,
 
     /// Undo the last undoable action for the focused surface or terminal,

@@ -651,7 +651,7 @@ pub const Window = extern struct {
     /// Toggle the visible property.
     pub fn toggleVisibility(self: *Self) void {
         const widget = self.as(gtk.Widget);
-        widget.setVisible(@intFromBool(widget.isVisible() == 0));
+        if (widget.isVisible() == 0) self.as(gtk.Window).present() else widget.setVisible(0);
     }
 
     /// Updates various appearance properties. This should always be safe
@@ -1249,6 +1249,7 @@ pub const Window = extern struct {
         size: *gdk.ToplevelSize,
         self: *Self,
     ) callconv(.c) void {
+        if (self.getActiveSurface()) |surface| surface.queueResizeIncrements();
         // The compositor/quick terminal own the size in these states.
         if (self.isMaximized() or
             self.isFullscreen() or
@@ -2022,12 +2023,12 @@ pub const Window = extern struct {
         priv.surface_init = true;
 
         // Setup our default and minimum size.
-        if (surface.getDefaultSize()) |size| {
+        if (!priv.quick_terminal) if (surface.getDefaultSize()) |size| {
             self.as(gtk.Window).setDefaultSize(
                 @intCast(size.width),
                 @intCast(size.height),
             );
-        }
+        };
         if (surface.getMinSize()) |size| {
             self.as(gtk.Widget).setSizeRequest(
                 @intCast(size.width),
@@ -2066,7 +2067,7 @@ pub const Window = extern struct {
         self: *Self,
     ) callconv(.c) void {
         const name = "Embodied Terminal";
-        const icon = "dev.embodied.terminal";
+        const icon = @import("../build/info.zig").application_id;
         const website = "https://github.com/ctbfl/embodied-terminal";
 
         adw.showAboutDialog(

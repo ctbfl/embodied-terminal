@@ -758,6 +758,7 @@ fn addGtk(
             .source = .{ .includes = .{ .files = &.{
                 .{ .path = "X11/Xlib.h" },
                 .{ .path = "X11/Xatom.h" },
+                .{ .path = "X11/Xutil.h" },
                 .{ .path = "X11/XKBlib.h" },
             } } },
             .target = target,
