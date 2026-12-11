@@ -20,7 +20,7 @@ pub const css_path = "src/apprt/gtk/css";
 /// If any size doesn't exist then it will be an error. We could
 /// infer this completely from available files but we wouldn't be
 /// able to error when they don't exist that way.
-pub const icon_sizes: []const comptime_int = &.{ 16, 32, 128, 256, 512, 1024 };
+pub const icon_sizes: []const comptime_int = &.{ 16, 32, 128, 256, 512 };
 
 /// The oldest libadwaita Ghostty supports. Individual blueprints can
 /// require newer than this, never older, so the build checks the headers
@@ -77,8 +77,8 @@ pub const file_inputs = deps: {
     var deps: [total][]const u8 = undefined;
     var index: usize = 0;
     for (icon_sizes) |size| {
-        deps[index] = std.fmt.comptimePrint("images/gnome/{d}.png", .{size});
-        deps[index + 1] = std.fmt.comptimePrint("images/gnome/{d}.png", .{size * 2});
+        deps[index] = std.fmt.comptimePrint("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@1x.png", .{size});
+        deps[index + 1] = std.fmt.comptimePrint("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@2x.png", .{size});
         index += 2;
     }
     for (blueprints) |bp| {
@@ -147,7 +147,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Generate the icon resources. This works by looking up all the icons
-/// specified by `icon_sizes` in `images/icons/`. They are asserted to exist
+/// specified by `icon_sizes` in the shared app icon set. They are asserted to exist
 /// by trying to access the file.
 fn genIcons(io: std.Io, writer: *std.Io.Writer) !void {
     try writer.print(
@@ -160,7 +160,7 @@ fn genIcons(io: std.Io, writer: *std.Io.Writer) !void {
         // 1x
         {
             const alias = std.fmt.comptimePrint("{d}x{d}", .{ size, size });
-            const source = std.fmt.comptimePrint("images/gnome/{d}.png", .{size});
+            const source = std.fmt.comptimePrint("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@1x.png", .{size});
             try cwd.access(io, source, .{});
             try writer.print(
                 \\    <file alias="{s}/apps/{s}.png">{s}</file>
@@ -173,7 +173,7 @@ fn genIcons(io: std.Io, writer: *std.Io.Writer) !void {
         // 2x
         {
             const alias = std.fmt.comptimePrint("{d}x{d}@2", .{ size, size });
-            const source = std.fmt.comptimePrint("images/gnome/{d}.png", .{size * 2});
+            const source = std.fmt.comptimePrint("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@2x.png", .{size});
             try cwd.access(io, source, .{});
             try writer.print(
                 \\    <file alias="{s}/apps/{s}.png">{s}</file>

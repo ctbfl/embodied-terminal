@@ -5,6 +5,6 @@ MimeType=inode/directory
 Actions=RunGhosttyDir
 
 [Desktop Action RunGhosttyDir]
-Name=Open Ghostty Here
-Icon=com.mitchellh.ghostty
+Name=Open Embodied Terminal Here
+Icon=dev.embodied.terminal
 Exec=ghostty +new-window --working-directory=%F

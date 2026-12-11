@@ -50,8 +50,8 @@ def get_paths_to_open(files):
 def get_items_for_files(name, files):
     paths = get_paths_to_open(files)
     if paths:
-        item = Nautilus.MenuItem(name=name, label=_('Open in Ghostty'),
-            icon='com.mitchellh.ghostty')
+        item = Nautilus.MenuItem(name=name, label=_('Open in Embodied Terminal'),
+            icon='dev.embodied.terminal')
         item.connect('activate', open_in_ghostty_activated, paths)
         return [item]
     else:

@@ -259,14 +259,14 @@ fn addLinuxAppResources(
     // Background:
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html
 
-    const name = b.fmt("Ghostty{s}", .{
+    const name = b.fmt("Embodied Terminal{s}", .{
         switch (cfg.optimize) {
             .debug, .safe => " (Debug)",
             .fast, .small => "",
         },
     });
 
-    const app_id = b.fmt("com.mitchellh.ghostty{s}", .{
+    const app_id = b.fmt("dev.embodied.terminal{s}", .{
         switch (cfg.optimize) {
             .debug, .safe => "-debug",
             .fast, .small => "",
@@ -377,7 +377,7 @@ fn addLinuxAppResources(
     // Right click menu action for Plasma desktop
     try steps.append(b.allocator, &b.addInstallFile(
         b.path("dist/linux/ghostty_dolphin.desktop"),
-        "share/kio/servicemenus/com.mitchellh.ghostty.desktop",
+        "share/kio/servicemenus/dev.embodied.terminal.desktop",
     ).step);
 
     // Right click menu action for Nautilus. Note that this _must_ be named
@@ -387,52 +387,17 @@ fn addLinuxAppResources(
         "share/nautilus-python/extensions/ghostty.py",
     ).step);
 
-    // Various icons that our application can use, including the icon
-    // that will be used for the desktop.
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/16.png"),
-        "share/icons/hicolor/16x16/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/32.png"),
-        "share/icons/hicolor/32x32/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/128.png"),
-        "share/icons/hicolor/128x128/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/256.png"),
-        "share/icons/hicolor/256x256/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/512.png"),
-        "share/icons/hicolor/512x512/apps/com.mitchellh.ghostty.png",
-    ).step);
-    // Flatpaks only support icons up to 512x512.
-    if (!cfg.flatpak) {
-        try steps.append(b.allocator, &b.addInstallFile(
-            b.path("images/gnome/1024.png"),
-            "share/icons/hicolor/1024x1024/apps/com.mitchellh.ghostty.png",
-        ).step);
+    // Use the same artwork as the macOS bundle at both scale factors.
+    for ([_]u16{ 16, 32, 128, 256, 512 }) |size| {
+        for ([_]u8{ 1, 2 }) |scale| {
+            if (cfg.flatpak and size * scale > 512) continue;
+            const file = b.fmt("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@{d}x.png", .{ size, scale });
+            const dest = b.fmt("share/icons/hicolor/{d}x{d}{s}/apps/{s}.png", .{
+                size, size, if (scale == 1) "" else "@2", app_id,
+            });
+            try steps.append(b.allocator, &b.addInstallFile(b.path(file), dest).step);
+        }
     }
-
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/32.png"),
-        "share/icons/hicolor/16x16@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/64.png"),
-        "share/icons/hicolor/32x32@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/256.png"),
-        "share/icons/hicolor/128x128@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/512.png"),
-        "share/icons/hicolor/256x256@2/apps/com.mitchellh.ghostty.png",
-    ).step);
 }
 
 pub fn install(self: *const GhosttyResources) void {

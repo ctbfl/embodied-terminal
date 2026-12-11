@@ -1,4 +1,4 @@
-app-id: com.mitchellh.ghostty
+app-id: dev.embodied.terminal
 runtime: org.gnome.Platform
 runtime-version: "50"
 sdk: org.gnome.Sdk
@@ -13,6 +13,7 @@ finish-args:
   - --share=ipc
   - --socket=fallback-x11
   - --socket=wayland
+  - --socket=pulseaudio
   # Allow user to specify additional config files in home by default
   - --filesystem=home:ro
   # So we can escape the sandbox
