@@ -2011,6 +2011,15 @@ pub const Window = extern struct {
         }
     }
 
+    pub fn floatWindow(self: *Self, mode: apprt.action.FloatWindow) bool {
+        switch (self.private().winproto) {
+            .x11 => |*x11| if (@hasDecl(@TypeOf(x11.*), "floatWindow")) return x11.floatWindow(mode),
+            else => {},
+        }
+        // Wayland compositors own stacking policy.
+        return false;
+    }
+
     fn actionAbout(
         _: *gio.SimpleAction,
         _: ?*glib.Variant,

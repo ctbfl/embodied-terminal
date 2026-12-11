@@ -38,13 +38,13 @@ fail:
 }
 
 PyObject *embodied_attach(const char *resources, GObject *surface, GObject *render,
-                         GObject *title, GObject *machine, const char *directory,
+                         GObject *title, GObject *machine, GObject *im, const char *directory,
                          const char *tty) {
     if (!pane_type) initialize(resources);
     PyGILState_STATE state = PyGILState_Ensure();
-    PyObject *pane = PyObject_CallFunction(pane_type, "NNNNss", pygobject_new(surface),
+    PyObject *pane = PyObject_CallFunction(pane_type, "NNNNNss", pygobject_new(surface),
                                            pygobject_new(render), pygobject_new(title),
-                                           pygobject_new(machine), directory, tty);
+                                           pygobject_new(machine), pygobject_new(im), directory, tty);
     if (!pane) {
         PyErr_Print();
         g_error("Unable to attach Embodied Terminal GTK pane");
@@ -90,4 +90,15 @@ int embodied_drop(PyObject *pane, GSList *list, GFile *single) {
     Py_XDECREF(result);
     PyGILState_Release(state);
     return handled != 0;
+}
+
+int embodied_action(const char *name) {
+    if (!pane_type) return 0;
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *result = PyObject_CallMethod(pane_type, "dispatch", "s", name);
+    int handled = result ? PyObject_IsTrue(result) : -1;
+    if (handled < 0) PyErr_Print();
+    Py_XDECREF(result);
+    PyGILState_Release(state);
+    return handled > 0;
 }

@@ -49,7 +49,7 @@ const DesktopNotifications = @import("../desktop_notifications.zig");
 
 const log = std.log.scoped(.gtk_ghostty_surface);
 
-extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, directory: [*:0]const u8, tty: [*:0]const u8) *anyopaque;
+extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, tty: [*:0]const u8) *anyopaque;
 extern fn embodied_drop(pane: *anyopaque, list: ?*glib.SList, file: ?*gio.File) c_int;
 extern fn embodied_detach(pane: *anyopaque) void;
 extern fn embodied_event(pane: *anyopaque, method: [*:0]const u8, text: [*:0]const u8, x: f64, y: f64) c_int;
@@ -2981,6 +2981,12 @@ pub const Surface = extern struct {
         };
     }
 
+    pub fn desktopEvent(self: *Self, name: [*:0]const u8, value: [*:0]const u8) bool {
+        if (comptime builtin.os.tag != .linux) return false;
+        const pane = self.private().embodied orelse return false;
+        return embodied_event(pane, name, value, 0, 0) != 0;
+    }
+
     pub fn sshPwd(self: *Self, report: [*:0]const u8) bool {
         if (comptime builtin.os.tag != .linux) return false;
         const pane = self.private().embodied orelse return false;
@@ -3725,7 +3731,7 @@ pub const Surface = extern struct {
                 const path = try alloc.dupeSentinel(u8, resources, 0);
                 defer alloc.free(path);
                 const tty = surface.getProcessInfo(.tty_name) orelse "";
-                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.ssh_session_dir orelse "", tty);
+                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", tty);
             }
         }
 

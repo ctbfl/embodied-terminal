@@ -116,6 +116,8 @@ fn glibLogWriterFunction(
     return .handled;
 }
 
+extern fn embodied_action(action: [*:0]const u8) c_int;
+
 /// The primary entrypoint for the Ghostty GTK application.
 ///
 /// This requires a `ghostty.App` and `ghostty.Config` and takes
@@ -194,6 +196,7 @@ pub const Application = extern struct {
         /// should exit and the application should quit. This must
         /// only be set by the main loop thread.
         running: bool = false,
+        original_opacity: ?f64 = null,
 
         /// True once we've told systemd that startup is complete. Reloads
         /// before then (e.g. syncing the color scheme during startup) must
@@ -810,22 +813,59 @@ pub const Application = extern struct {
             .search_total => Action.searchTotal(target, value),
             .search_selected => Action.searchSelected(target, value),
 
-            // Unimplemented
-            .secure_input,
-            .close_all_windows,
-            .float_window,
-            .toggle_visibility,
-            .toggle_background_opacity,
-            .render_inspector,
-            .renderer_health,
-            .color_change,
-            .reset_window_size,
-            .check_for_updates,
-            .undo,
-            .redo,
-            => {
-                log.warn("unimplemented action={}", .{action});
-                return false;
+            .render_inspector => switch (target) {
+                .app => return false,
+                .surface => |v| v.rt_surface.gobj().redrawInspector(),
+            },
+            .reset_window_size => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    const surface = v.rt_surface.gobj();
+                    const window = ext.getAncestor(Window, surface.as(gtk.Widget)) orelse return false;
+                    const size = surface.getDefaultSize() orelse return false;
+                    window.as(gtk.Window).unmaximize();
+                    window.as(gtk.Window).setDefaultSize(@intCast(size.width), @intCast(size.height));
+                },
+            },
+            .float_window => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    const widget = v.rt_surface.gobj().as(gtk.Widget);
+                    const window = ext.getAncestor(Window, widget) orelse return false;
+                    return window.floatWindow(value);
+                },
+            },
+            .toggle_background_opacity => {
+                const config = self.getConfig();
+                defer config.unref();
+                var applied = config.get().*;
+                const original = self.private().original_opacity;
+                const opacity = applied.@"background-opacity";
+                applied.@"background-opacity" = if (original) |v| @floatCast(v) else if (opacity < 1) 1 else 0.85;
+                try self.core().updateConfig(self.rt(), &applied);
+                self.private().original_opacity = if (original == null) opacity else null;
+            },
+            .renderer_health => switch (target) {
+                .app => return false,
+                .surface => |v| v.rt_surface.gobj().setError(value == .unhealthy),
+            },
+            .secure_input => switch (target) {
+                .app => return false,
+                .surface => |v| return v.rt_surface.gobj().desktopEvent(@tagName(action), @tagName(value)),
+            },
+            .color_change => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    if (value.kind != .background and value.kind != .foreground) return true;
+                    var buf: [8]u8 = undefined;
+                    const color = try std.fmt.bufPrintSentinel(&buf, "#{x:0>2}{x:0>2}{x:0>2}", .{ value.r, value.g, value.b }, 0);
+                    return v.rt_surface.gobj().desktopEvent(@tagName(value.kind), color.ptr);
+                },
+            },
+            .check_for_updates, .undo, .redo => return false,
+            .toggle_visibility, .close_all_windows => {
+                if (comptime builtin.os.tag != .linux) return false;
+                return embodied_action(@tagName(action)) != 0;
             },
         }
 
@@ -2251,7 +2291,10 @@ const Action = struct {
 
         switch (target) {
             .surface => |core| core.rt_surface.surface.setConfig(config_obj),
-            .app => self.setConfig(config_obj),
+            .app => {
+                self.private().original_opacity = null;
+                self.setConfig(config_obj);
+            },
         }
     }
 

@@ -56,10 +56,18 @@ class Pane:
     rules = None
     run = staticmethod(background)
 
-    def __init__(self, surface, render, title, machine, directory, tty):
+    def __init__(self, surface, render, title, machine, im, directory, tty):
         self.surface = surface.weak_ref()
         self.render = render.weak_ref()
         self.machine = machine.weak_ref()
+        self.im = im.weak_ref()
+        self.password = self.private = False
+        self.indicator = Gtk.Image(icon_name="changes-prevent-symbolic", visible=False,
+                                   tooltip_text="Private input — clipboard previews paused")
+        title.get_parent().append(self.indicator)
+        self.colors = {}
+        self.color_provider = Gtk.CssProvider()
+        title.get_parent().get_style_context().add_provider(self.color_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         self.title = title.weak_ref()
         self.session = Session(directory, tty)
         self.closed = False
@@ -74,6 +82,7 @@ class Pane:
         if Pane.rules is None:
             Pane.rules = Rules(Path(GLib.get_user_config_dir()) / "embodied-terminal" / "preview.json")
         self.clipboard = surface.get_clipboard()
+        render.connect("notify::has-focus", self.focus_changed)
         self.listener = self.clipboard.connect("changed", self.changed)
         self.actions = Gio.SimpleActionGroup()
         surface.insert_action_group("embodied", self.actions)
@@ -93,6 +102,56 @@ class Pane:
         action = Gio.SimpleAction.new(name, None)
         action.connect("activate", lambda *_: callback())
         self.actions.add_action(action)
+
+    @classmethod
+    def dispatch(cls, name):
+        windows = {pane.root() for pane in cls.panes if not pane.closed and pane.root()}
+        if not windows:
+            return False
+        if name == "toggle_visibility":
+            hide = any(window.is_active() for window in windows)
+            for window in windows:
+                if hide:
+                    window.set_visible(False)
+                else:
+                    window.present()
+        elif name == "close_all_windows":
+            for window in windows:
+                window.close()  # Keep GTK's running-process confirmation.
+        else:
+            return False
+        return True
+
+    def focus_changed(self, *_):
+        self.revision += 1
+        if self.preview and not self.preview.window and not self.render().has_focus():
+            self.preview.close()
+
+    def secure_input(self, mode, *_):
+        if mode == "toggle":
+            self.private = not self.private
+        else:
+            self.password = mode == "on"
+        enabled = self.password or self.private
+        self.revision += 1
+        if enabled and self.preview:
+            self.preview.close()
+        self.indicator.set_visible(enabled)
+        self.im().props.input_purpose = Gtk.InputPurpose.PASSWORD if enabled else Gtk.InputPurpose.FREE_FORM
+        self.im().props.input_hints = Gtk.InputHints.PRIVATE if enabled else Gtk.InputHints.NONE
+        return True
+
+    def background(self, color, *_):
+        return self.set_color("background-color", color)
+
+    def foreground(self, color, *_):
+        return self.set_color("color", color)
+
+    def set_color(self, prop, color):
+        self.colors[prop] = color
+        style = "".join(f"{key}: {value};" for key, value in self.colors.items())
+        self.color_provider.load_from_string(".pane-title-bar {" + style + "}")
+        return True
 
     def edit_title(self):
         def focus():
@@ -145,6 +204,8 @@ class Pane:
 
     def changed(self, clipboard):
         self.revision += 1
+        if self.password or self.private:
+            return
         if not self.rules.automatic or not self.focused():
             return
         revision = self.revision

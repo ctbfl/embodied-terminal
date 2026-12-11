@@ -335,6 +335,25 @@ pub const Window = struct {
         try env.put("WINDOWID", window_id);
     }
 
+    pub fn floatWindow(self: *Window, mode: @import("../../../apprt.zig").action.FloatWindow) bool {
+        const display: *c.Display = @ptrCast(@alignCast(self.app.display));
+        const root = c.XDefaultRootWindow(display);
+        var event: c.XEvent = std.mem.zeroes(c.XEvent);
+        event.xclient.type = c.ClientMessage;
+        event.xclient.display = display;
+        event.xclient.window = self.x11_surface.getXid();
+        event.xclient.message_type = c.XInternAtom(display, "_NET_WM_STATE", 0);
+        event.xclient.format = 32;
+        event.xclient.data.l[0] = switch (mode) {
+            .off => 0,
+            .on => 1,
+            .toggle => 2,
+        };
+        event.xclient.data.l[1] = @intCast(c.XInternAtom(display, "_NET_WM_STATE_ABOVE", 0));
+        event.xclient.data.l[3] = 1;
+        return c.XSendEvent(display, root, 0, c.SubstructureRedirectMask | c.SubstructureNotifyMask, &event) != 0;
+    }
+
     pub fn setUrgent(self: *Window, urgent: bool) !void {
         self.x11_surface.setUrgencyHint(@intFromBool(urgent));
     }
