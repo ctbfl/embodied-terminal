@@ -77,11 +77,6 @@ def window_id(title):
     return xdo("search", "--onlyvisible", "--name", "^" + title + "$").splitlines()[-1]
 
 
-def shell(text):
-    xdo("type", "--clearmodifiers", "--", text)
-    xdo("key", "Return")
-
-
 def clipboard():
     pending = []
     clipboard = Gdk.Display.get_default().get_clipboard()
@@ -101,12 +96,6 @@ def clipboard():
         if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND):
             return ""
         raise
-
-
-def copy(text):
-    encoded = base64.b64encode(text.encode()).decode()
-    shell(f"printf '\\033]52;c;%s\\007' {encoded}")
-    wait(lambda: clipboard().strip() == text, "OSC 52 clipboard")
 
 
 def check_idle():
@@ -186,6 +175,19 @@ def exercise(out, fixture):
         # The centered Markdown column has empty gutters on wide displays.
         xdo("windowfocus", "--sync", reader)
         xdo("mousemove", "--window", reader, geometry(reader)["WIDTH"] // 2, 95, "click", 1)
+
+    def shell(text):
+        # Keep synthetic keystrokes independent of the command's quoting,
+        # modifiers and base64 data. Both test shells share this directory.
+        script = out / "command"
+        script.write_text(text + "\n")
+        xdo("type", "--clearmodifiers", "--", ". " + shlex.quote(str(script)))
+        xdo("key", "Return")
+
+    def copy(text):
+        encoded = base64.b64encode(text.encode()).decode()
+        shell(f"printf '\033]52;c;%s\007' {encoded}")
+        wait(lambda: clipboard().strip() == text, "OSC 52 clipboard")
 
     def marker(command):
         path = out / "shell-result"
