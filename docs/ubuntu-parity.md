@@ -1,15 +1,41 @@
 # Embodied Terminal on Ubuntu
 
-## Install or build
+## Choose an installation
 
-The Linux app uses GTK, the GNOME 50 Flatpak runtime and the host's shell and OpenSSH. On Ubuntu 24.04 install the prerequisites and configure Flathub for your user account.
+Both packages run the same GTK terminal and use the host shell and OpenSSH. Install one format per desktop account. They share a desktop file ID and D-Bus name, so parallel installs can make launchers and desktop activation ambiguous.
+
+| Target | Install | Start | Updates |
+| --- | --- | --- | --- |
+| Ubuntu 26.04 amd64 | Native `.deb` | `embodied-terminal` | APT or a newer local package |
+| Ubuntu 24.04 amd64 and other compatible Flatpak hosts | Flatpak with the GNOME 50 runtime | `flatpak run dev.embodied.terminal` | Configured Flatpak origin or a newer local bundle |
+
+The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs, including Python 3.14. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
+
+### Native Ubuntu 26.04 package
+
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux1_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+
+For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
+
+```sh
+sudo apt install build-essential curl pkg-config meson ninja-build gettext patchelf flex bison \
+  libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libmd4c-dev \
+  libxml2-dev libxml2-utils libbz2-dev python3-dev python-gi-dev gir1.2-adw-1
+dist/linux/build-deb.sh
+```
+
+The script verifies and builds Blueprint 0.20.4 and Lasem in its output directory. Only the private Lasem shared library ships in the package. The last line reports the path to the resulting `.deb`.
+
+### Flatpak
+
+The Flatpak uses GTK, the GNOME 50 runtime and the host's shell and OpenSSH. On Ubuntu 24.04 install the prerequisites and configure Flathub for your user account.
 
 ```sh
 sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 ```
 
-If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-ubuntu2404-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, KaTeX and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
+If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-ubuntu2404-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, MD4C, Lasem and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
 
 ```sh
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
@@ -26,13 +52,36 @@ Start it from the application launcher or run `flatpak run dev.embodied.terminal
 
 The Flatpak has read access to your home directory, device access for terminals and graphics, and permission to launch host commands. Shells and SSH run with your user permissions. Install only builds you trust. PDF previews require the host's `pdftocairo` from `poppler-utils`. The runtime's installed codecs determine media support.
 
+## Preview implementation
+
+GtkSourceView displays text and code. MD4C parses Markdown into GTK text ranges, and Lasem renders a subset of TeX as textures. Unsupported formulas can remain as source. Syntax highlighting is capped at 32 KiB per code block. The Markdown renderer accepts explicit HTTP(S) links, ignores remote images, and treats HTML as text. Only an explicit link activation in the expanded window calls the desktop URI launcher. No browser engine or JavaScript runtime is needed for preview.
+
+## Performance review
+
+The first Linux port (26 commits from `b4a63ef44` through `0c2dbb438`) added avoidable idle and preview costs. The following checks used ReleaseFast builds on the same host, GNOME 50, Xvfb and Mesa software rendering. They measure the application and its preview processes. They do not estimate a physical display's latency, GPU memory or battery life.
+
+| Check | First port | Revised implementation |
+| --- | --- | --- |
+| Flatpak host launches in 6 idle seconds, one pane | 6, 6, 6 | 0, 0, 0 |
+| Same check with four panes | 23, 24, 24 | 0, 0, 0 |
+| PSS increase after previewing a 26-byte text file for 5 seconds, single sample | 164.62 MiB | 22.03 MiB |
+
+The SSH wrapper publishes a session registration. GTK watches that directory. A direct SSH invocation can be identified on entry into raw mode using the existing terminal mode notification. Other raw-mode programs may also cause one local process lookup. Transfers still verify the foreground process before trusting a destination.
+
+### Remaining work
+
+1. Remove synchronous CPython and PyGObject initialization from first-pane creation. The normal PTY and renderer remain in Zig. The existing desktop feature bridge still incurs interpreter, event callback and error-handling costs.
+2. Bound pending clipboard reads, background threads, decoded image pixels, undo history and media shutdown latency. PDF pages currently require individual Poppler processes. GTK still lays out the rendered document on its main thread.
+3. Pipeline SFTP writes and interrupt blocked reads on cancellation. In a simulated 40 ms reply test, 1 MiB required 32 sequential writes and 1.283 seconds. This measures the protocol loop in isolation.
+4. Measure layout persistence, automation lock duration during scrollback copies, Wayland behavior, driver-specific frame times and energy use on physical hardware. Validate the two update channels separately.
+
 ## Use the desktop app
 
 - Select a path in the terminal and press Ctrl+Shift+C. A compact preview opens in the pane. Click the card to expand it or click a supported OSC 8 file link directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
 - Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
 - Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
 - Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
-- In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
+- In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. Native installs show package manager instructions. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
 
 ### Shell integration for SSH
 
@@ -70,11 +119,11 @@ The same interface provides `Perform(pane, operation, value)` with three strings
 
 ## Run the Linux checks
 
-The Ubuntu workflow in `.github/workflows/ubuntu.yml` builds and tests against the pinned SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
+The Ubuntu workflow builds both packages and tests the GTK desktop on each. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
 
 ```sh
 sudo apt install openssh-server tmux dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
-  python3-gi python3-markdown xvfb xauth xdotool x11-utils imagemagick
+  python3-gi xvfb xauth xdotool x11-utils imagemagick
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-desktop"
 mkdir -p "$out"
 export TMPDIR="$out"
@@ -84,6 +133,8 @@ app=$(flatpak info --user --show-location dev.embodied.terminal//stable)
 GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
   dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$out"
 ```
+
+For the native package, skip the `flatpak info` command and pass `/usr/bin/embodied-terminal` as the first argument to both test scripts instead of the host wrapper and the Flatpak ID.
 
 The SSH tests start disposable servers on loopback with temporary keys. The desktop test uses a private X server, sends real mouse and keyboard events, checks accessibility labels, compares uploaded bytes and saves screenshots in the output directory. Use a private session bus so unrelated applications cannot skew the idle checks. These check Flatpak host command counts using only message headers. The test requires the specified display size and English interface. The inventory below records the starting point and the broader manual test matrix.
 

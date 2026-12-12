@@ -61,9 +61,11 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 ## 快速开始
 
-### Ubuntu 24.04
+### Ubuntu
 
-应用通过 Flatpak 运行，使用本机的 shell、OpenSSH 配置和 SSH agent。在仓库根目录执行以下命令，构建并安装本地版本。
+Ubuntu 26.04 amd64 可使用原生 `.deb`，安装后运行 `embodied-terminal`。Ubuntu 24.04 推荐 Flatpak，避免更换桌面系统库。两种包共用桌面应用 ID，建议只安装一种。详见[安装与构建说明](docs/ubuntu-parity.md)。
+
+两种包均使用本机的 shell、OpenSSH 配置和 SSH agent。在仓库根目录执行以下命令，构建并安装 Flatpak 版本。
 
 ```sh
 sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils

@@ -61,9 +61,9 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 
 ## Get started
 
-### Ubuntu 24.04
+### Ubuntu
 
-[Build or install the Linux Flatpak](docs/ubuntu-parity.md) and run `flatpak run dev.embodied.terminal`. The GTK app uses your host shell, OpenSSH configuration and agent. Right-click a pane for **Preview Settings…** or **Upload Files…**. Hold Alt while dropping files to paste their local paths.
+[Build or install Embodied Terminal](docs/ubuntu-parity.md) as a native `.deb` on Ubuntu 26.04 or as a Flatpak on Ubuntu 24.04. Start it with `embodied-terminal` or `flatpak run dev.embodied.terminal`, respectively. The GTK app uses your host shell, OpenSSH configuration and agent. Right-click a pane for **Preview Settings…** or **Upload Files…**. Hold Alt while dropping files to paste their local paths.
 
 ### macOS
 
