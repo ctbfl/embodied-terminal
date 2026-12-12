@@ -230,7 +230,9 @@ def exercise(out, fixture):
     xdo("mousemove", "--window", window, 65, bounds(panes()[0]).y + 42, "click", "--repeat", 3,
         "--delay", 75, 1)
     terminal = geometry(window)
-    xdo("mousemove", "--window", window, terminal["WIDTH"] - 100, 140)
+    anchor_x = terminal["X"] + terminal["WIDTH"] - 100
+    anchor_y = terminal["Y"] + 140
+    xdo("mousemove", anchor_x, anchor_y)
     xdo("key", "ctrl+shift+c")
     wait(lambda: clipboard().strip() == str(fixture), "selected terminal path")
     title = shown(fixture.name)
@@ -252,6 +254,10 @@ def exercise(out, fixture):
     button("Expand preview")
     shown("Shrink preview")
     zoom = window_id(fixture.name)
+    large = geometry(zoom)
+    assert (large["WIDTH"], large["HEIGHT"]) == (1080, 760), large
+    assert large["X"] == max(10, anchor_x - 16 - large["WIDTH"]), large
+    assert large["Y"] == anchor_y + 16, large
     xdo("windowfocus", "--sync", zoom)
     button("Actual pixels", zoom)
     shown("100%")
@@ -274,8 +280,18 @@ def exercise(out, fixture):
     flipped = geometry(window_id(PREVIEW))
     assert 0 < x - flipped["X"] - flipped["WIDTH"] <= 32, flipped
     assert 0 < y - flipped["Y"] - flipped["HEIGHT"] <= 32, flipped
+    button("Expand preview")
+    shown("Shrink preview")
+    zoom = window_id(fixture.name)
+    large = geometry(zoom)
+    assert large["X"] + large["WIDTH"] == x - 16, large
+    assert large["Y"] + large["HEIGHT"] == y - 16, large
+    button("Shrink preview", zoom)
+    shown("Expand preview")
     button("Close preview")
-    print("Verified preview flips at the bottom-right screen edge")
+    # Xvfb has no window manager to restore focus when a toplevel closes.
+    xdo("windowfocus", "--sync", window)
+    print("Verified both preview sizes use the original pointer and flip at screen edges")
     click(0)
     shell("printf '\\033[2J\\033[H\\033]8;;%s:4:2#L4\\007PREVIEW FILE\\033]8;;\\007\\n' " +
           shlex.quote(fixture.as_uri()))
