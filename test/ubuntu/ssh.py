@@ -163,11 +163,10 @@ def transfers(fd, session, directory):
         file.write(b"end")
     session("video", remote, video)
 
-    # A different foreground job may be an interactive SSH session nested
-    # in the remote shell. Never preview against the previous directory.
+    # Read-only previews stay on the pinned route while a remote job owns the PTY.
     os.write(fd, b"echo START-$$; sleep 1; echo DONE-$$\n")
     read_until(fd, rb"START-[0-9]+")
-    session("busy")
+    session("busy", remote / "saved.txt")
     read_until(fd, rb"DONE-[0-9]+")
     print("Verified remote cwd, completion, cancellation, rename, bytes, seek and cache")
 

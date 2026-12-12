@@ -78,7 +78,7 @@ The first Linux port (26 commits from `b4a63ef44` through `0c2dbb438`) added avo
 | Flatpak host launches in 6 idle seconds, one pane | 6, 6, 6 | 0, 0, 0 |
 | Same check with four panes | 23, 24, 24 | 0, 0, 0 |
 
-The SSH wrapper publishes a session registration. GTK watches that directory. A direct SSH invocation can be identified on entry into raw mode using the existing terminal mode notification. Other raw-mode programs may also cause one local process lookup. Transfers still verify the foreground process before trusting a destination.
+The SSH wrapper publishes a session registration. GTK watches that directory. A direct SSH invocation can be identified on entry into raw mode using the existing terminal mode notification. Other raw-mode programs may also cause one local process lookup. Clipboard previews stay on the registered SSH route while a remote editor owns the PTY. Uploads still verify the foreground process before trusting a destination.
 
 For a 26-byte file, the first WebKit and GtkSourceView implementations increased proportional set size (PSS) by 164.62 MiB and 22.03 MiB respectively in single trials. These figures include the clipboard operation, UI activity and shared memory accounting. They do not predict the cost of each additional preview.
 

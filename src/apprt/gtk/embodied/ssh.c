@@ -470,7 +470,7 @@ static char *proc_file(Channel *c, guint32 pid, const char *field, GError **erro
     if (!close_handle(c, h, error)) return NULL;
     return g_steal_pointer(&data);
 }
-static gboolean foreground(Channel *c, gboolean preview, GError **error) {
+static gboolean foreground(Channel *c, GError **error) {
     g_autoptr(GError) err = NULL;
     g_autofree char *stat = proc_file(c, c->session->pid, "stat", &err);
     if (!stat) {
@@ -483,7 +483,6 @@ static gboolean foreground(Channel *c, gboolean preview, GError **error) {
     if (!p || sscanf(p + 1, " %*s %*d %d %*d %*d %d", &group, &fg) != 2 || fg <= 0)
         return unconfirmed(error);
     if (group == fg) return TRUE;
-    if (preview) return unconfirmed(error);
     g_autofree char *job = proc_file(c, fg, "comm", error);
     if (!job) return FALSE;
     g_strchomp(job);
@@ -536,7 +535,9 @@ Channel *channel_open(const Session *s, gboolean preview, GCancellable *cancel, 
     c->in = g_unix_input_stream_get_fd(G_UNIX_INPUT_STREAM(g_subprocess_get_stdout_pipe(c->child)));
     c->out = g_unix_output_stream_get_fd(G_UNIX_OUTPUT_STREAM(g_subprocess_get_stdin_pipe(c->child)));
     request(c, INIT);
-    if (!call(c, VERSION, error) || !foreground(c, preview, error)) return NULL;
+    // Read previews stay on the registered route even while a remote
+    // editor owns the PTY. Explicit transfers still check the shell.
+    if (!call(c, VERSION, error) || (!preview && !foreground(c, error))) return NULL;
     return g_steal_pointer(&c);
 }
 
@@ -789,7 +790,7 @@ static void remove_temporary(const Session *s, const char *name) {
 }
 char *channel_upload(Channel *c, const char *source, const char *folder, Progress progress,
                      gpointer data, GError **error) {
-    if (!session_check(c->session, c->cancel, error) || !foreground(c, FALSE, error) ||
+    if (!session_check(c->session, c->cancel, error) || !foreground(c, error) ||
         !directory(c, folder, error))
         return NULL;
     g_autofree char *name = g_path_get_basename(source);
@@ -814,7 +815,7 @@ char *channel_upload(Channel *c, const char *source, const char *folder, Progres
     gboolean written = upload_bytes(c, handle, fd, st.st_size, progress, data, error);
     close(fd);
     if (written && close_handle(c, handle, error) && session_check(c->session, c->cancel, error) &&
-        foreground(c, FALSE, error)) {
+        foreground(c, error)) {
         const char *dot = strrchr(name, '.');
         if (!dot || dot == name) dot = name + strlen(name);
         for (int i = 1; i <= 1000; i++) {

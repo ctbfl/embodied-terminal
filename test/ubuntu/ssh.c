@@ -25,9 +25,10 @@ int main(int argc, char **argv) {
     const char *cmd = argv[5];
     if (!strcmp(cmd, "busy")) {
         g_autoptr(Remote) r = remote_open(&s, "saved.txt", stop, &err);
-        g_assert_null(r);
-        g_assert_nonnull(err);
-        g_assert_nonnull(strstr(err->message, "could not be confirmed"));
+        g_assert_no_error(err);
+        g_assert_nonnull(r);
+        g_assert_cmpstr(remote_path(r), ==, argv[6]);
+        g_assert_cmpuint(remote_size(r), ==, CHUNK + 17);
         return 0;
     }
     g_autoptr(Channel) c = channel_open(&s, FALSE, stop, &err);
