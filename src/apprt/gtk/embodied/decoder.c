@@ -60,15 +60,19 @@ static int jpeg(GBytes *bytes) {
         return 1;
     tjscalingfactor *scales = tjGetScalingFactors(&count);
     double target = MIN(1.0, MIN((double)req[0] / w, (double)req[1] / h));
-    int width = w, height = h;
+    int width = 0, height = 0;
     for (int i = 0; i < count; i++) {
         double factor = (double)scales[i].num / scales[i].denom;
-        if (factor >= target && TJSCALED(w, scales[i]) <= width) {
-            width = TJSCALED(w, scales[i]);
-            height = TJSCALED(h, scales[i]);
+        int sw = TJSCALED(w, scales[i]), sh = TJSCALED(h, scales[i]);
+        if (factor > 1 || (guint64)sw * sh > 16 * 1024 * 1024) continue;
+        // TurboJPEG returns sizes in descending order. Keep the largest
+        // safe one if a full-resolution request exceeds our pixel budget.
+        if (!width || factor >= target) {
+            width = sw;
+            height = sh;
         }
     }
-    if ((guint64)width * height > 16 * 1024 * 1024) return 1;
+    if (!width) return 1;
     g_autofree guint8 *pixels = g_malloc_n(width * height, 3);
     if (tjDecompress2(decoder, input, size, pixels, width, 0, height, TJPF_RGB, 0) < 0) return 1;
     tjDestroy(decoder);

@@ -41,7 +41,7 @@ struct Preview {
     Image image;
     GtkWidget *picture, *zoom_label;
     double zoom, initial_zoom, drag_x, drag_y, anchor_x, anchor_y;
-    guint timer, adjust, reload;
+    guint timer, adjust, decode_width, decode_height;
     gboolean decoding;
     Pdf pdf;
     guint page;

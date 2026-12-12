@@ -231,13 +231,14 @@ static void refine(GTask *task, gpointer source, gpointer data, GCancellable *st
     Preview *v = data;
     Image larger = {0};
     g_autoptr(GError) err = NULL;
-    if (!image_decode(&larger, v->bytes, v->image.width, v->image.height, stop, &err)) {
+    if (!image_decode(&larger, v->bytes, v->decode_width, v->decode_height, stop, &err)) {
         g_task_return_error(task, g_steal_pointer(&err));
         return;
     }
     g_clear_object(&larger.animation);
     g_task_return_pointer(task, larger.texture, g_object_unref);
 }
+static void request_detail(Preview *v, double factor);
 static void refined(GObject *obj, GAsyncResult *res, gpointer data) {
     Preview *v = data;
     v->decoding = FALSE;
@@ -248,8 +249,25 @@ static void refined(GObject *obj, GAsyncResult *res, gpointer data) {
         g_set_object(&v->image.texture, tex);
     } else if (!v->closed && err)
         pane_alert(v->pane, err->message);
-    g_clear_pointer(&v->bytes, g_bytes_unref);
+    if (!tex || (guint)gdk_texture_get_width(tex) >= v->image.width ||
+        (guint)gdk_texture_get_width(tex) < v->decode_width)
+        g_clear_pointer(&v->bytes, g_bytes_unref);
+    else if (!v->closed && v->zoom > 0)
+        request_detail(v, v->zoom);
     preview_unref(v);
+}
+
+static void request_detail(Preview *v, double factor) {
+    if (!v->bytes || v->decoding || v->image.animation) return;
+    int current_width = gdk_texture_get_width(v->image.texture);
+    if (factor * v->image.width <= current_width) return;
+    double target = MIN(1., MAX(factor, 1.5 * current_width / v->image.width));
+    v->decode_width = MAX(1, (int)round(target * v->image.width));
+    v->decode_height = MAX(1, (int)round(target * v->image.height));
+    v->decoding = TRUE;
+    g_autoptr(GTask) task = g_task_new(NULL, v->stop, refined, preview_ref(v));
+    g_task_set_task_data(task, v, NULL);
+    g_task_run_in_thread(task, refine);
 }
 static void resize(Preview *v, double factor, double x, double y) {
     double old = MAX(0.001, current(v));
@@ -275,12 +293,7 @@ static void resize(Preview *v, double factor, double x, double y) {
     gtk_widget_set_valign(v->picture, GTK_ALIGN_CENTER);
     gtk_widget_set_size_request(v->picture, MAX(1, (int)round(w * zoom)), MAX(1, (int)round(h * zoom)));
     if (!v->adjust) v->adjust = g_idle_add_full(G_PRIORITY_LOW, move, v, NULL);
-    if (v->bytes && !v->decoding && zoom * v->image.width > gdk_texture_get_width(v->image.texture)) {
-        v->decoding = TRUE;
-        g_autoptr(GTask) task = g_task_new(NULL, v->stop, refined, preview_ref(v));
-        g_task_set_task_data(task, v, NULL);
-        g_task_run_in_thread(task, refine);
-    }
+    request_detail(v, zoom);
 }
 static void zoom_in(Preview *v) {
     resize(v, current(v) * 1.25, -1, -1);
@@ -370,11 +383,9 @@ void preview_media(Preview *v) {
     }
 }
 void media_toggle(Preview *v) {
-    if (v->kind == IMAGE && v->window && v->bytes && !v->decoding) {
-        v->decoding = TRUE;
-        g_autoptr(GTask) task = g_task_new(NULL, v->stop, refined, preview_ref(v));
-        g_task_set_task_data(task, v, NULL);
-        g_task_run_in_thread(task, refine);
+    if (v->kind == IMAGE && v->window && v->bytes) {
+        double scale = gtk_widget_get_scale_factor(v->card);
+        request_detail(v, scale * MIN(940. / v->image.width, 700. / v->image.height));
     }
 }
 gboolean media_key(Preview *v, guint key, GdkModifierType mods) {

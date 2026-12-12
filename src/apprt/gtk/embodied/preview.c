@@ -284,7 +284,7 @@ static GtkWidget *code_view(Preview *v, const char *text) {
     gtk_text_buffer_set_enable_undo(GTK_TEXT_BUFFER(buffer), FALSE);
     gtk_source_buffer_set_highlight_matching_brackets(buffer, FALSE);
     const char *language = file_language(v->name);
-    if (language && !v->truncated && strlen(text) <= 32768) {
+    if (language && !v->truncated && g_bytes_get_size(v->bytes) <= 256 * 1024) {
         GtkSourceLanguage *lang = gtk_source_language_manager_get_language(
             gtk_source_language_manager_get_default(), language);
         if (lang) gtk_source_buffer_set_language(buffer, lang);
@@ -407,7 +407,7 @@ static gboolean load(Preview *v, GError **error) {
         }
     } else if (v->kind == IMAGE) {
         if (!image_decode(&v->image, v->bytes, 860, 590, v->stop, error)) return FALSE;
-        if (v->image.width <= (guint)gdk_texture_get_width(v->image.texture))
+        if (v->image.animation || v->image.width <= (guint)gdk_texture_get_width(v->image.texture))
             g_clear_pointer(&v->bytes, g_bytes_unref);
     } else if (v->kind == PDF) {
         v->page = 1;
