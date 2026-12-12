@@ -45,6 +45,10 @@ Markdown 预览会从文档所在的机器加载图片。例如 `![曲线](figur
 
 HTTP 和 HTTPS 图片默认在展开预览并点击 **Load image** 后加载。在 **Settings → Media Preview** 中开启 **Automatically load web images in Markdown** 后，每次预览都会由你的 Mac 自动向图片所在网站发出请求。
 
+用 `![回放](./videos/run.mp4)` 嵌入视频，或用 `[![回放](cover.png)](./videos/run.mp4)` 指定封面。也支持 HTML 的 `<video src="…">` 和 `<video><source src="…"></video>`。普通的 `[播放链接](./videos/run.mp4)` 在点击前保留文字形式。
+
+点击后才加载本地、SSH 或网页视频。只有路径明确以 `.mp4` 结尾时才会启用内嵌播放。视频完全滚出视野后自动暂停，在同一文档中播放另一个视频时，上一段会停止。
+
 Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可以直接复制一段完整公式，连同两端的分隔符一起复制，即可单独预览该公式。
 
 <img src="docs/media/notes.png" width="100%" alt="远程 Markdown 笔记和已渲染的公式">

@@ -22,7 +22,7 @@ struct RemoteFilePreviewTests {
     @MainActor @Test func firstPageKeepsProgressUntilTheFullDocumentArrives() throws {
         let panel = MediaPreviewPanel()
         defer { panel.close() }
-        let page = try MarkdownImageSource.thumbnail(MarkdownImageTests.png(), maxEdge: 808)
+        let page = try MarkdownMediaSource.thumbnail(MarkdownImageTests.png(), maxEdge: 808)
         panel.showLoading()
         panel.begin(filename: "report.pdf", destination: "lab", fallbackScreen: nil)
         panel.showFirstPage(page)

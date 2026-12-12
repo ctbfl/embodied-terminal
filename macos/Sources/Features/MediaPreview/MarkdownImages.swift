@@ -1,14 +1,7 @@
 import AppKit
 import ImageIO
 
-/// A downloaded Markdown file lives in a scratch folder. References belong to
-/// the original document, including when they point to an absolute remote path.
-enum MarkdownImageSource: Hashable, Sendable {
-    case local(URL)
-    case remote(SSHFileTransfer.Source, String)
-    case web(URL)
-    case embedded(URL)
-
+extension MarkdownMediaSource {
     // GitHub READMEs often use a standalone img tag to request a width.
     // Accept only the tag identified by Foundation as HTML, never HTML in code.
     static func htmlImage(_ text: String) -> (url: URL, alt: String)? {
@@ -20,37 +13,6 @@ enum MarkdownImageSource: Hashable, Sendable {
               element.name?.lowercased() == "img",
               let src = element.attribute(forName: "src")?.stringValue, let url = URL(string: src) else { return nil }
         return (url, element.attribute(forName: "alt")?.stringValue ?? "")
-    }
-
-    static func resolve(_ url: URL, in origin: MarkdownPreviewDocument.Origin?) -> Self? {
-        let scheme = url.scheme?.lowercased()
-        guard url.user == nil, url.password == nil else { return nil }
-        if scheme == "https" || scheme == "http" {
-            guard let host = url.host, !host.isEmpty else { return nil }
-            return .web(url)
-        }
-        if scheme == "data" {
-            guard url.absoluteString.prefix(11).lowercased() == "data:image/" else { return nil }
-            return .embedded(url)
-        }
-        guard scheme == nil || scheme == "file", let origin,
-              url.host == nil || url.host == "" || (scheme == "file" && url.host?.lowercased() == "localhost"),
-              url.port == nil, !url.absoluteString.hasPrefix("//"),
-              let path = url.path(percentEncoded: true).removingPercentEncoding,
-              !path.isEmpty, !path.hasPrefix("//"), !path.hasSuffix("/"), path.utf8.count <= 4096,
-              path.rangeOfCharacter(from: .controlCharacters) == nil,
-              scheme == nil || path.hasPrefix("/") else { return nil }
-        switch origin {
-        case let .local(document):
-            let name = path.hasPrefix("~/") ? (path as NSString).expandingTildeInPath : path
-            return .local(URL(fileURLWithPath: name, relativeTo: document.deletingLastPathComponent()).absoluteURL)
-        case let .remote(source, document):
-            if path.hasPrefix("/") || path.hasPrefix("~/") { return .remote(source, path) }
-            let directory = (document as NSString).deletingLastPathComponent
-            let joined = (directory as NSString).appendingPathComponent(path)
-            guard joined.hasPrefix("/"), joined.utf8.count <= 4096 else { return nil }
-            return .remote(source, joined)
-        }
     }
 
     static let maxBytes = 32 * 1024 * 1024
@@ -159,16 +121,16 @@ enum MarkdownImageSource: Hashable, Sendable {
 /// Image references start out as selectable alt text. Keep the original UTF-16
 /// positions so asynchronously applied syntax colors follow any replacements.
 @MainActor
-final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
-    typealias Load = @MainActor (MarkdownImageSource, Int) async throws -> CGImage
+final class MarkdownImageLoader {
+    typealias Load = @MainActor (MarkdownMediaSource, Int) async throws -> CGImage
     private static let marker = NSAttributedString.Key("EmbodiedMarkdownImage")
     private static let scheme = "embodied-markdown-image"
     private weak var textView: NSTextView?
     private let automatic: Bool
     private let load: Load
-    private var sources: [MarkdownImageSource] = []
+    private var sources: [MarkdownMediaSource] = []
     private var occurrences: [Int] = []
-    private var indices: [MarkdownImageSource: Int] = [:]
+    private var indices: [MarkdownMediaSource: Int] = [:]
     private var ranges: [Int: [NSRange]] = [:]
     private var replacements: [NSRange] = []
     private var pending: [Int] = []
@@ -177,28 +139,40 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
     private var remainingPixels = 16_000_000
     private(set) var isLoading = false
 
-    init(automatic: Bool, load: @escaping Load = { try await $0.load(maxBytes: MarkdownImageSource.maxBytes, maxEdge: $1) }) {
+    init(automatic: Bool, load: @escaping Load = { try await $0.load(maxBytes: MarkdownMediaSource.maxBytes, maxEdge: $1) }) {
         self.automatic = automatic
         self.load = load
     }
 
     deinit { work?.cancel() }
 
-    func placeholder(for url: URL, alt: String, origin: MarkdownPreviewDocument.Origin?,
-                     attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        let name = alt.isEmpty || alt == "\u{FFFC}" ? "Image" : alt
-        guard occurrences.count < 256, let source = MarkdownImageSource.resolve(url, in: origin),
-              indices[source] != nil || sources.count < 64 else {
-            return NSAttributedString(string: name, attributes: attributes)
-        }
+    func registerPoster(_ url: URL, origin: MarkdownPreviewDocument.Origin?, on item: NSMutableAttributedString) {
+        guard let source = MarkdownMediaSource.resolve(url, in: origin) else { return }
+        if case .web = source, !automatic { return }
+        guard let index = register(source) else { return }
+        item.addAttribute(Self.marker, value: index, range: NSRange(location: 0, length: 1))
+    }
+
+    private func register(_ source: MarkdownMediaSource) -> Int? {
+        guard occurrences.count < 256, indices[source] != nil || sources.count < 64 else { return nil }
         let id = indices[source] ?? sources.count
         if id == sources.count {
             indices[source] = id
             sources.append(source)
         }
-        var style = attributes
-        style[Self.marker] = occurrences.count
         occurrences.append(id)
+        return occurrences.count - 1
+    }
+
+    func placeholder(for url: URL, alt: String, origin: MarkdownPreviewDocument.Origin?,
+                     attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let name = alt.isEmpty || alt == "\u{FFFC}" ? "Image" : alt
+        guard let source = MarkdownMediaSource.resolve(url, in: origin), let index = register(source) else {
+            return NSAttributedString(string: name, attributes: attributes)
+        }
+        let id = occurrences[index]
+        var style = attributes
+        style[Self.marker] = index
         style[.toolTip] = name
         if case let .web(address) = source, !automatic {
             style[.link] = URL(string: "\(Self.scheme)://load/\(id)")
@@ -210,7 +184,6 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
     func start(in view: NSTextView) {
         guard !sources.isEmpty, let storage = view.textStorage else { return }
         textView = view
-        view.delegate = self
         storage.enumerateAttribute(Self.marker, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             if let index = value as? Int { ranges[occurrences[index], default: []].append(range) }
         }
@@ -221,7 +194,7 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
         runQueue()
     }
 
-    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+    func handleLink(_ link: Any) -> Bool {
         guard let url = link as? URL, url.scheme == Self.scheme,
               url.host == "load", let id = Int(url.lastPathComponent), sources.indices.contains(id),
               ranges[id] != nil else { return false }
@@ -231,7 +204,14 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
     }
 
     func currentOffset(_ original: Int) -> Int {
-        replacements.reduce(original) { $1.location < original ? $0 + 1 - $1.length : $0 }
+        replacements.reduce(original) { $1.location < $0 ? $0 + 1 - $1.length : $0 }
+    }
+
+    // All replacements, including opening a text link as a video, reduce
+    // their current range to one attachment character. Replay them in order.
+    func didReplace(_ range: NSRange) {
+        if range.length != 1 { replacements.append(range) }
+        (textView?.enclosingScrollView as? PreviewTextScrollView)?.markdownVideo?.didReplace(range)
     }
 
     private func runQueue() {
@@ -249,7 +229,7 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
                 // Reserve pixels for the rest of a multi-figure report instead
                 // of exhausting the document budget with the first few plots.
                 let remaining = 1 + (self?.pending.count ?? 0)
-                let edge = min(MarkdownImageSource.maxPixels, Int(Double(budget / remaining).squareRoot()))
+                let edge = min(MarkdownMediaSource.maxPixels, Int(Double(budget / remaining).squareRoot()))
                 do {
                     let frame = try await load(source, edge)
                     guard !Task.isCancelled else { return }
@@ -266,6 +246,7 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
         guard case .web = sources[id], let storage = textView?.textStorage, let url = URL(string: "\(Self.scheme)://load/\(id)") else { return }
         for range in ranges[id] ?? [] {
             let current = NSRange(location: currentOffset(range.location), length: range.length)
+            if storage.attribute(.attachment, at: current.location, effectiveRange: nil) is MarkdownVideoAttachment { continue }
             storage.addAttribute(.link, value: url, range: current)
         }
     }
@@ -278,6 +259,11 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
         defer { storage.endEditing() }
         for original in positions.reversed() {
             let range = NSRange(location: currentOffset(original.location), length: original.length)
+            if let video = storage.attribute(.attachment, at: range.location, effectiveRange: nil) as? MarkdownVideoAttachment {
+                video.setPoster(image)
+                storage.removeAttribute(Self.marker, range: range)
+                continue
+            }
             let attachment = MarkdownImageAttachment(data: nil, ofType: nil)
             attachment.image = image
             var style = storage.attributes(at: range.location, effectiveRange: nil)
@@ -286,7 +272,7 @@ final class MarkdownImageLoader: NSObject, NSTextViewDelegate {
             let item = NSMutableAttributedString(attachment: attachment)
             item.addAttributes(style, range: NSRange(location: 0, length: item.length))
             storage.replaceCharacters(in: range, with: item)
-            replacements.append(original)
+            didReplace(range)
         }
     }
 }

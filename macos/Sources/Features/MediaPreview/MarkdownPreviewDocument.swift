@@ -19,6 +19,7 @@ struct MarkdownPreviewDocument: Sendable {
     }
 
     let text: AttributedString
+    let videos: [URL: MarkdownVideoReference]
     private let tokens: FormulaTokens
     var formulas: [String: Formula] { tokens.formulas }
 
@@ -26,10 +27,15 @@ struct MarkdownPreviewDocument: Sendable {
         self.origin = origin
         var tokens = FormulaTokens()
         let withDisplay = try Self.extractDisplayFormulas(from: source, tokens: &tokens)
-        let markdown = try Self.extractInlineFormulas(from: withDisplay, tokens: &tokens)
+        let formulas = try Self.extractInlineFormulas(from: withDisplay, tokens: &tokens)
+        var videos: [URL: MarkdownVideoReference] = [:]
+        let markdown = try MarkdownVideoReference.normalize(formulas, into: &videos)
+        self.videos = videos
         try Task.checkCancellation()
+        let positioned = (markdown.utf8.contains(UInt8(ascii: "!")) && markdown.contains("![")) ||
+            (markdown.utf8.contains(UInt8(ascii: "<")) && markdown.contains("<img"))
         text = try AttributedString(markdown: markdown, options: .init(
-            interpretedSyntax: .full, appliesSourcePositionAttributes: markdown.contains("![") || markdown.contains("<img")))
+            interpretedSyntax: .full, appliesSourcePositionAttributes: positioned))
         self.tokens = tokens
     }
 

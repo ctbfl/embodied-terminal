@@ -21,8 +21,8 @@ struct MarkdownImageTests {
     @Test func remotePathsUseTheOriginalDocumentAndNeverTheLocalDownloadDirectory() throws {
         let source = SSHFileTransfer.Source(alias: "lab", route: .init(socket: "/tmp/example/s", relayTarget: nil), shellPID: 10)
         let origin = MarkdownPreviewDocument.Origin.remote(source, "/project/results/report.md")
-        func resolve(_ text: String) throws -> MarkdownImageSource? {
-            MarkdownImageSource.resolve(try #require(URL(string: text)), in: origin)
+        func resolve(_ text: String) throws -> MarkdownMediaSource? {
+            MarkdownMediaSource.resolve(try #require(URL(string: text)), in: origin)
         }
         #expect(try resolve("img/a%20b.png#figure") == .remote(source, "/project/results/img/a b.png"))
         #expect(try resolve("../图.png") == .remote(source, "/project/results/../图.png"))
@@ -132,7 +132,7 @@ struct MarkdownImageTests {
         let loader = MarkdownImageLoader(automatic: saved.automaticallyLoadWebImages) { source, edge in
             #expect(source == .web(url))
             calls += 1
-            return try MarkdownImageSource.thumbnail(Self.png(width: 32, height: 24), maxEdge: edge)
+            return try MarkdownMediaSource.thumbnail(Self.png(width: 32, height: 24), maxEdge: edge)
         }
         let view = NSTextView(usingTextLayoutManager: false)
         let storage = try #require(view.textStorage)
@@ -141,7 +141,7 @@ struct MarkdownImageTests {
         if !automatic {
             #expect(!loader.isLoading && calls == 0)
             let link = try #require(storage.attribute(.link, at: 0, effectiveRange: nil) as? URL)
-            #expect(loader.textView(view, clickedOnLink: link, at: 0))
+            #expect(loader.handleLink(link))
         }
         try await waitForImages(loader)
         #expect(calls == 1)

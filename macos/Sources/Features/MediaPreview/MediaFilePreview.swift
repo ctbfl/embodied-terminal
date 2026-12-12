@@ -447,7 +447,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         if renderer == .video {
             let video = makeVideoPlayback()
             panel.showMedia(video.view, file: file)
-            video.play(file: file)
+            video.play(url: file)
             Self.logger.notice("Starting native video preview")
             return
         }

@@ -23,6 +23,11 @@ enum MarkdownPreviewView {
 
         func finish(_ scroll: PreviewTextScrollView) {
             layout.appendTable()
+            scroll.markdownOrigin = document.origin
+            scroll.textView.delegate = scroll
+            // TextKit 1 can leave table attachments unmeasured on the first
+            // compact layout. Only video documents need contiguous geometry.
+            if layout.hasVideo { scroll.textView.layoutManager?.allowsNonContiguousLayout = false }
             scroll.textView.textStorage?.setAttributedString(layout.result)
             loader.start(in: scroll.textView)
             scroll.highlight(layout.highlights)
@@ -83,6 +88,7 @@ enum MarkdownPreviewView {
         var table: MarkdownPreviewTable?
         var highlights: [CodeSyntaxHighlighter.Block] = []
         var highlightBudget = 128 * 1024
+        var hasVideo = false
         private struct StyleKey: Hashable {
             let kinds: [PresentationIntent.Kind]
             let inline: InlinePresentationIntent?
@@ -101,7 +107,8 @@ enum MarkdownPreviewView {
                 if case .codeBlock = components.first?.kind { return attributes }
                 if styles.count < 128 { styles[key] = attributes }
             }
-            if let link, let scheme = link.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) {
+            if let link, ["https", "http", "mailto"].contains(link.scheme?.lowercased() ?? "") ||
+                (MarkdownVideoReference.isMP4(link) && MarkdownMediaSource.resolve(link, in: document.origin) != nil) {
                 attributes[.link] = link
             }
             return attributes
@@ -122,7 +129,7 @@ enum MarkdownPreviewView {
             var text = String(document.text[run.range].characters)
             var imageURL = run.imageURL
             if let intent = run.inlinePresentationIntent, intent.contains(.inlineHTML) || intent.contains(.blockHTML),
-               let html = MarkdownImageSource.htmlImage(text) {
+               let html = MarkdownMediaSource.htmlImage(text) {
                 text = html.alt
                 imageURL = html.url
             }
@@ -166,7 +173,24 @@ enum MarkdownPreviewView {
 
         private func appendContent(_ text: String, imageURL: URL?, to target: NSMutableAttributedString,
                                    attributes: [NSAttributedString.Key: Any]) {
-            if let imageURL {
+            if let imageURL, document.videos[imageURL] != nil || MarkdownVideoReference.isMP4(imageURL) {
+                let reference = document.videos[imageURL] ?? MarkdownVideoReference(url: imageURL, poster: nil)
+                guard MarkdownVideoReference.isMP4(reference.url),
+                      let source = MarkdownMediaSource.resolve(reference.url, in: document.origin) else {
+                    var style = attributes
+                    if ["https", "http"].contains(reference.url.scheme?.lowercased() ?? "") { style[.link] = reference.url }
+                    target.append(NSAttributedString(string: reference.url.absoluteString, attributes: style))
+                    return
+                }
+                hasVideo = true
+                let clip = MarkdownVideoAttachment(source: source, name: reference.url.lastPathComponent)
+                let item = NSMutableAttributedString(attachment: clip)
+                item.addAttributes(attributes, range: NSRange(location: 0, length: 1))
+                if let poster = reference.poster, !MarkdownVideoReference.isMP4(poster) {
+                    loader.registerPoster(poster, origin: document.origin, on: item)
+                }
+                target.append(item)
+            } else if let imageURL {
                 target.append(loader.placeholder(for: imageURL, alt: text, origin: document.origin, attributes: attributes))
             } else if document.formulas.isEmpty {
                 target.append(NSAttributedString(string: text, attributes: attributes))

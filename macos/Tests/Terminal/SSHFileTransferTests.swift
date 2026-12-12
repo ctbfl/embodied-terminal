@@ -176,7 +176,7 @@ struct SSHFileTransferTests {
             try FileManager.default.removeItem(at: destination)
             #expect(try copy(client))
             #expect(try Data(contentsOf: destination) == first)
-            let image = try MarkdownImageSource.remoteImage(client: client, path: original.path,
+            let image = try MarkdownMediaSource.remoteImage(client: client, path: original.path,
                                                             maxBytes: first.count, maxEdge: 240, check: {})
             #expect(image.width == 240 && image.height == 120)
             try withSFTPServer { other, _ in

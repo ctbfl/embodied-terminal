@@ -45,6 +45,10 @@ Markdown previews show images from the same machine as the document. A relative 
 
 To fetch an HTTP or HTTPS image, expand the preview and click **Load image**. To load web images whenever a document opens, enable **Settings → Media Preview → Automatically load web images in Markdown**. This lets image hosts receive requests from your Mac.
 
+Use `![Rollout](./videos/run.mp4)` to embed an MP4 or `[![Rollout](cover.png)](./videos/run.mp4)` to supply a poster. HTML `<video src="…">` and `<video><source src="…"></video>` work too. A regular `[link](./videos/run.mp4)` stays a link until you click it.
+
+Click to play a local, SSH, or web video. Only explicit `.mp4` paths start the player. Video data loads on demand, playback pauses when the video scrolls out of view, and starting another video stops the previous one.
+
 Markdown previews render LaTeX display blocks written between `\[` and `\]`. You can also copy a single block, with its delimiters, to preview that formula on its own.
 
 <img src="docs/media/notes.png" width="100%" alt="A Markdown note from a remote machine with a rendered formula">

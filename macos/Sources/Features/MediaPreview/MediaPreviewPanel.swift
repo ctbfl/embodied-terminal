@@ -97,7 +97,16 @@ final class MediaPreviewPanel: NSPanel {
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
         ])
 
-        clickSurface.onClick = { [weak self] in self?.toggleExpanded() }
+        clickSurface.onClick = { [weak self] point in
+            guard let self else { return }
+            let scroll = self.media as? PreviewTextScrollView
+            let play = scroll.flatMap { $0.textView.videoAction(at: $0.textView.convert(point, from: nil)) }
+            self.toggleExpanded()
+            if let play {
+                self.contentView?.layoutSubtreeIfNeeded()
+                play()
+            }
+        }
         body.addSubview(clickSurface)
         fillBody(with: clickSurface)
         updateControls()
@@ -176,6 +185,7 @@ final class MediaPreviewPanel: NSPanel {
     }
 
     func clearMedia() {
+        (media as? PreviewTextScrollView)?.stopVideo()
         (media as? CompactImageView)?.cancel()
         progress?.stopAnimation(nil)
         progress = nil
@@ -192,6 +202,7 @@ final class MediaPreviewPanel: NSPanel {
     @objc func toggleExpanded() {
         guard media != nil else { return }
         expanded.toggle()
+        if !expanded { (media as? PreviewTextScrollView)?.markdownVideo?.playback?.pause() }
         resizeForMode()
         updateControls()
         updateImagePreview()
@@ -384,10 +395,10 @@ final class MediaPreviewPanel: NSPanel {
 
     /// Keep compact-media clicks separate from expanded playback controls.
     private final class ExpandSurface: NSView {
-        var onClick: (() -> Void)?
+        var onClick: ((CGPoint) -> Void)?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { onClick?() }
+        override func mouseDown(with event: NSEvent) { onClick?(event.locationInWindow) }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     }
 }
