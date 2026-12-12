@@ -73,8 +73,8 @@ jobs:
       - name: Build and install the Ubuntu package
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config meson ninja-build gettext patchelf flex bison \
-            libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libmd4c-dev \
+          sudo apt-get install -y build-essential pkg-config cmake meson ninja-build gettext patchelf flex bison \
+            libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
             libxml2-dev libxml2-utils libbz2-dev python3-dev python-gi-dev gir1.2-adw-1 \
             dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 openssh-server tmux \
             xvfb xauth xdotool x11-utils imagemagick desktop-file-utils libgl1-mesa-dri
@@ -90,6 +90,13 @@ jobs:
           desktop-file-validate /usr/share/applications/dev.embodied.terminal.desktop
       - name: Exercise the installed terminal without Flatpak
         run: |
+          native=$(realpath output/*-deb/native)
+          export PKG_CONFIG_PATH="$native/lib/pkgconfig"
+          cc -std=c17 -Wall -Wextra -Werror -Wno-unused-parameter -o "$TMPDIR/document-test" \
+            test/ubuntu/document.c src/apprt/gtk/document.c \
+            $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 md4c lasem-0.6) -lm
+          xvfb-run -a env GTK_A11Y=none G_DEBUG=fatal-criticals \
+            LD_LIBRARY_PATH=/usr/lib/embodied-terminal/lib "$TMPDIR/document-test"
           export GHOSTTY_RESOURCES_DIR=/stale/ghostty/share/ghostty
           /usr/bin/python3 -B test/ubuntu/preview.py
           /usr/bin/python3 -B test/ubuntu/ssh.py /usr/bin/embodied-terminal "$TMPDIR"

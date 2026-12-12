@@ -27,17 +27,31 @@ fetch() {
     echo "$checksum  $archive" | sha256sum -c -
     mkdir "$out/$name"
     tar -xf "$archive" --strip-components=1 -C "$out/$name"
-    shift 3
+}
+
+build_meson() {
+    local name=$1
+    shift
     meson setup "$out/$name-build" "$out/$name" --prefix="$native" --libdir=lib --buildtype=release "$@"
     meson install -C "$out/$name-build"
 }
 fetch blueprint-compiler-0.20.4.tar.xz \
     https://download.gnome.org/sources/blueprint-compiler/0.20/blueprint-compiler-0.20.4.tar.xz \
     1f1ecc84bcd698902d422f7de83d39229a209dd3016f6d2c3b0ed0ab123f6891
+build_meson blueprint-compiler-0.20.4
 fetch lasem.tar.gz \
     https://codeload.github.com/LasemProject/lasem/tar.gz/e657038b7f348a91fabd06da192aedef137bd2f2 \
-    b97f9c66e95448dbd47f895e56a794457ba3fc75b10d2ceedff17cc644e709f5 \
+    b97f9c66e95448dbd47f895e56a794457ba3fc75b10d2ceedff17cc644e709f5
+build_meson lasem \
     -Dintrospection=disabled -Ddocumentation=disabled -Dviewer=disabled
+
+# Ubuntu's MD4C 0.5.2 shifts cells left when the first cell is empty.
+fetch md4c.tar.gz https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0 \
+    4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70
+cmake -S "$out/md4c" -B "$out/md4c-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$native" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON \
+    -DBUILD_HTML_LIBRARY=OFF -DBUILD_MD2HTML_EXECUTABLE=OFF
+cmake --build "$out/md4c-build" --target install
 
 export PATH="$native/bin:$PATH"
 export PKG_CONFIG_PATH="$native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -51,7 +65,7 @@ zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dflatpak=false -Dstrip=true \
 mkdir -p "$pkg"/{DEBIAN,usr/bin,usr/share} "$private"/{bin,lib,share}
 install -m755 "$stage/bin/ghostty" "$private/bin/ghostty"
 ln -s ../lib/embodied-terminal/bin/ghostty "$pkg/usr/bin/embodied-terminal"
-install -m644 "$native/lib/liblasem-0.6.so.0" "$private/lib/"
+install -m644 "$native/lib/liblasem-0.6.so.0" "$native/lib/libmd4c.so.0" "$private/lib/"
 patchelf --set-rpath '$ORIGIN/../lib' "$private/bin/ghostty"
 cp -a "$stage/share"/{ghostty,terminfo} "$private/share/"
 cp -a "$stage/share"/{applications,dbus-1,gtksourceview-5,icons,metainfo} "$pkg/usr/share/"
@@ -62,6 +76,7 @@ else
 fi
 doc="$pkg/usr/share/doc/embodied-terminal"
 install -Dm644 LICENSE "$doc/copyright"
+install -m644 "$out/md4c/LICENSE.md" "$doc/LICENSE.md4c"
 install -m644 "$out/lasem/COPYING" "$doc/COPYING.lasem"
 install -m644 "$out/lasem/itex2mml/COPYING.itex2MML" "$doc/"
 cat >"$pkg/DEBIAN/control" <<CONTROL
@@ -73,7 +88,7 @@ Priority: optional
 Maintainer: Embodied Terminal contributors <embodied-terminal@users.noreply.github.com>
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libadwaita-1-0 (>= 1.7),
- libgtk4-layer-shell0, libgtksourceview-5-0, libmd4c0, libxml2-16,
+ libgtk4-layer-shell0, libgtksourceview-5-0, libxml2-16,
  libegl1, libx11-6, libwayland-client0, libpython3.14, python3-gi,
  gir1.2-adw-1, gir1.2-gtksource-5, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0,
  gstreamer1.0-gtk4, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,

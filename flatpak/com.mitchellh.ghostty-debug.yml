@@ -20,6 +20,8 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
 cleanup:
   - /include
+  - /lib/cmake
+  - /lib/libghostty-vt.so.*
   - /lib/girepository-1.0
   - /lib/pkgconfig
   - /share/gir-1.0
