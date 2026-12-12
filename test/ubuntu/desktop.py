@@ -182,6 +182,11 @@ def exercise(out, fixture):
     def capture(name):
         subprocess.run(["import", "-window", "root", str(out / name)], check=True)
 
+    def focus_article(reader):
+        # The centered Markdown column has empty gutters on wide displays.
+        xdo("windowfocus", "--sync", reader)
+        xdo("mousemove", "--window", reader, geometry(reader)["WIDTH"] // 2, 95, "click", 1)
+
     def marker(command):
         path = out / "shell-result"
         path.unlink(missing_ok=True)
@@ -353,10 +358,9 @@ def exercise(out, fixture):
     button("Expand preview")
     shown("Shrink preview")
     reader = window_id(doc.name)
-    xdo("windowfocus", "--sync", reader)
     time.sleep(0.5)
     capture("markdown.png")
-    xdo("mousemove", "--window", reader, 140, 95, "click", 1)
+    focus_article(reader)
     xdo("key", "ctrl+a", "ctrl+c")
     wait(lambda: "Native preview · 你好" in clipboard() and "def hello()" in clipboard(), "copy Markdown")
     xdo("key", "Escape")
@@ -375,8 +379,7 @@ def exercise(out, fixture):
         button("Expand preview")
         shown("Shrink preview")
         reader = window_id(gallery.name)
-        xdo("windowfocus", "--sync", reader)
-        xdo("mousemove", "--window", reader, 140, 120, "click", 1)
+        focus_article(reader)
         assert requests == ["/top.png"], requests
         xdo("key", "ctrl+End")
         wait(lambda: "/end.png" in requests, "image near the end of the document")
@@ -459,8 +462,7 @@ def exercise(out, fixture):
         button("Expand preview")
         shown("Shrink preview")
         reader = window_id("report.md")
-        xdo("windowfocus", "--sync", reader)
-        xdo("mousemove", "--window", reader, 105, 75, "click", 1)
+        focus_article(reader)
 
         def figure_loaded():
             xdo("key", "ctrl+a", "ctrl+c")
