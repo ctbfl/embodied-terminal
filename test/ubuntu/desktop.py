@@ -353,7 +353,18 @@ def exercise(out, fixture):
     export = Gtk.PrintOperation(n_pages=200, export_filename=str(pdf))
     assert export.run(Gtk.PrintOperationAction.EXPORT, None) == Gtk.PrintOperationResult.APPLY
     click(0)
-    copy(pdf.as_uri())
+    # A plain path is not an OSC 8 link. Clicking it and selecting it must
+    # leave the terminal alone until the user explicitly copies it.
+    shell(r"printf '\033[2J\033[H%s\n' " + shlex.quote(str(pdf)))
+    time.sleep(0.4)
+    line = ("mousemove", "--window", window, 65, bounds(panes()[0]).y + 42)
+    xdo(*line, "click", 1)
+    time.sleep(0.4)
+    assert not find(pdf.name), "Clicking a plain path opened the PDF"
+    xdo(*line, "click", "--repeat", 3, "--delay", 75, 1)
+    assert not find(pdf.name), "Selecting a plain path opened the PDF"
+    xdo("key", "ctrl+c")
+    wait(lambda: clipboard().strip() == str(pdf), "Ctrl+C copies the selected PDF path")
     shown(pdf.name)
     button("Expand preview")
     shown("Page 1 of 200")
@@ -379,7 +390,16 @@ def exercise(out, fixture):
     xdo("key", "Escape")
     wait(lambda: not find("Shrink preview"), "close PDF")
     xdo("windowfocus", "--sync", window)
-    print("Verified PDF zoom, fit width, continuous scrolling, jump to end, previous page, resize and return to top")
+    print("Verified Ctrl+C preview, PDF zoom, fit width, scrolling, page jumps, resize and close")
+    click(0)
+    ready = out / "interrupt-ready"
+    ready.unlink(missing_ok=True)
+    shell("touch " + shlex.quote(str(ready)) + " && sleep 60")
+    wait(ready.exists, "foreground command")
+    xdo("key", "ctrl+c")
+    assert marker("echo interrupted") == "interrupted"
+    assert clipboard().strip() == str(pdf), "Interrupt unexpectedly changed the clipboard"
+    print("Verified Ctrl+C interrupts without a selection")
 
     doc = out / "example.md"
     doc.write_text("# Native preview · 你好\n\nA **bold** word, *italics* and [a link](https://example.org).\n\n"

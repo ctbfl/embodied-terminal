@@ -6702,8 +6702,18 @@ pub const Keybinds = struct {
                 );
             }
 
-            // On macOS we default to super but Linux ctrl+shift since
-            // ctrl+c is to kill the process.
+            // Copy a selection through the normal clipboard preview path.
+            // With no selection, keep Ctrl+C available to the foreground PTY.
+            if (builtin.target.os.tag == .linux and build_config.app_runtime == .gtk) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'c' }, .mods = .{ .ctrl = true } },
+                    .{ .copy_to_clipboard = .mixed },
+                    .{ .performable = true },
+                );
+            }
+
+            // Keep the standard platform copy and paste shortcuts.
             const mods: inputpkg.Mods = if (builtin.target.os.tag.isDarwin())
                 .{ .super = true }
             else
