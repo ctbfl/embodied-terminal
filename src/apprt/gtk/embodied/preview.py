@@ -11,7 +11,7 @@ from threading import Event
 
 import gi
 
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from .media import GdkPixbuf, Image, Playback, button
 from .rules import LANGUAGE, LIMIT
@@ -46,8 +46,7 @@ class Preview:
 
     def load(self):
         if self.kind == "formula":
-            from .document import render
-            return render("formula", self.text, self.name)
+            return self.text
         limit = LIMIT[self.kind]
         relative = not self.text.startswith(("/", "~/"))
         job = None if self.local else self.pane.session.resolve(relative and not self.cwd)
@@ -83,9 +82,6 @@ class Preview:
                 raw = source.read(limit + 1)
             if len(raw) > limit or b"\0" in raw:
                 raise ValueError("The file is too large or contains binary data")
-            if self.kind == "markdown":
-                from .document import render
-                return render("markdown", raw.decode(), self.name)
             if self.kind == "code" and len(raw) <= 32768:
                 self.language = LANGUAGE.get(Path(self.name).suffix[1:].lower())
             return raw.decode()
@@ -154,9 +150,7 @@ class Preview:
                        "protobuf": "proto", "python": "python3"}
             language = GtkSource.LanguageManager.get_default().get_language(aliases.get(self.language, self.language))
             if not language:
-                # The GNOME runtime lacks some grammars, including GraphQL.
-                from .document import render
-                return self.web_view(render("code", text, self.name))
+                raise ValueError(f"Missing GtkSourceView language definition for {self.language}")
             buffer.set_language(language)
         dark = Adw.StyleManager.get_default().get_dark()
         buffer.set_style_scheme(GtkSource.StyleSchemeManager.get_default().get_scheme(
@@ -167,16 +161,6 @@ class Preview:
                                      top_margin=12, bottom_margin=12)
         return Gtk.ScrolledWindow(child=self.source)
 
-    def web_view(self, html):
-        gi.require_version("WebKit", "6.0")
-        from gi.repository import WebKit
-        settings = WebKit.Settings(enable_media=False, auto_load_images=False,
-                                   enable_developer_extras=False, javascript_can_open_windows_automatically=False)
-        view = WebKit.WebView(settings=settings, network_session=WebKit.NetworkSession.new_ephemeral())
-        view.connect("decide-policy", self.policy)
-        view.load_html(html, Path(__file__).parent.as_uri() + "/")
-        return view
-
     def show(self, result):
         if not self.box:
             self.build()
@@ -184,7 +168,8 @@ class Preview:
         if self.kind in ("text", "code"):
             self.replace(self.text_view(result))
         elif self.kind in ("formula", "markdown"):
-            self.replace(self.web_view(result))
+            view = GObject.new(GObject.type_from_name("EmbodiedDocument"), **{self.kind: result})
+            self.replace(Gtk.ScrolledWindow(child=view))
         elif self.kind == "pdf":
             self.picture = Gtk.Picture(paintable=result, can_shrink=True)
             self.replace(self.picture)
@@ -213,19 +198,6 @@ class Preview:
             self.number.set_label(f"Page {page}")
             self.previous.set_sensitive(page > 1)
         self.pane.run(lambda: pdf_page(self.path, page), update, self.pane.alert)
-
-    def policy(self, view, decision, kind):
-        from gi.repository import WebKit
-        if kind == WebKit.PolicyDecisionType.RESPONSE:
-            return False
-        action = decision.get_navigation_action()
-        uri = action.get_request().get_uri()
-        if action.is_user_gesture() and uri.startswith(("https://", "http://")) and self.window:
-            Gtk.UriLauncher(uri=uri).launch(self.window, None)
-        elif not action.is_user_gesture() and uri in ("about:blank", Path(__file__).parent.as_uri() + "/"):
-            return False
-        decision.ignore()
-        return True
 
     def error(self, error):
         if self.cancel.is_set():

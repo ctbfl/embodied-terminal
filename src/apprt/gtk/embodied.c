@@ -6,9 +6,12 @@
 #include <pygobject.h>
 #include <gio/gio.h>
 
+GType embodied_document_get_type(void);
+
 static PyObject *pane_type;
 
 static void initialize(const char *resources) {
+    g_type_ensure(embodied_document_get_type());
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     config.install_signal_handlers = 0;

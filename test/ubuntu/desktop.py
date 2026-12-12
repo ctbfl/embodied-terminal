@@ -228,6 +228,28 @@ def exercise(out, fixture):
     xdo("windowfocus", "--sync", window)
     print("Verified source preview, Unicode selection and empty lines")
 
+    doc = out / "example.md"
+    doc.write_text("# Native preview · 你好\n\nA **bold** word, *italics* and [a link](https://example.org).\n\n"
+                   "|Name|Count|\n|:---|---:|\n|中文|2|\n|Linux|42|\n\n"
+                   "```python\ndef hello():\n    return 'world'\n```\n\n"
+                   "Inline $x^2$ and a fraction $\\frac{1}{2}$\n")
+    click(0)
+    copy(doc.as_uri())
+    shown(doc.name)
+    button("Expand preview")
+    shown("Shrink preview")
+    reader = window_id(doc.name)
+    xdo("windowfocus", "--sync", reader)
+    time.sleep(0.5)
+    capture("markdown.png")
+    xdo("mousemove", "--window", reader, 140, 95, "click", 1)
+    xdo("key", "ctrl+a", "ctrl+c")
+    wait(lambda: "Native preview · 你好" in clipboard() and "def hello()" in clipboard(), "copy Markdown")
+    xdo("key", "Escape")
+    wait(lambda: not find("Shrink preview"), "close Markdown")
+    xdo("windowfocus", "--sync", window)
+    print("Verified Markdown rendering and text selection")
+
     click(0)
     xdo("key", "ctrl+F3")
     copy("$$x^2$$")

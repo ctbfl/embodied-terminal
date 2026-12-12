@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder appstream-compose desktop-file-utils \
-            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-gi python3-markdown \
+            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-gi \
             openssh-server tmux poppler-utils xvfb xauth xdotool x11-utils imagemagick
           sudo install -d -m 755 /run/sshd
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -38,6 +38,13 @@ jobs:
           test ! -e "$TMPDIR/app/files/zig"
           test ! -e "$TMPDIR/app/files/bin/pandoc"
           src=$(realpath "$TMPDIR/state/build/ghostty")
+          xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
+            --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env="TMPDIR=$TMPDIR" \
+            --filesystem="$TMPDIR" --build-dir="$src" "$TMPDIR/sdk" sh -ec '
+              cc -std=c17 -Wall -Wextra -Werror -Wno-unused-parameter -o "$TMPDIR/document-test" \
+                test/ubuntu/document.c src/apprt/gtk/document.c \
+                $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 md4c lasem-0.6) -lm
+              G_DEBUG=fatal-criticals "$TMPDIR/document-test"'
           xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
             --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --talk-name=org.freedesktop.Flatpak \
             --filesystem="$TMPDIR" --build-dir="$src" --env="TMPDIR=$TMPDIR" \

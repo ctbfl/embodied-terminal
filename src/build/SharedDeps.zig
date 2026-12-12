@@ -713,7 +713,11 @@ fn addGtk(
     if (target.result.os.tag == .linux) {
         step.root_module.linkSystemLibrary("python3-embed", .{ .use_pkg_config = .force });
         step.root_module.linkSystemLibrary("pygobject-3.0", .{ .use_pkg_config = .force });
+        for ([_][]const u8{ "md4c", "lasem-0.6", "gtksourceview-5", "libadwaita-1" }) |lib| {
+            step.root_module.linkSystemLibrary(lib, dynamic_link_opts);
+        }
         step.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied.c") });
+        step.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/document.c") });
     }
 
     const gobject = b.lazyDependency("gobject", .{

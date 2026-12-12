@@ -21,16 +21,35 @@ modules:
         url: https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
         only-arches: [aarch64]
 
-  - name: katex
-    buildsystem: simple
-    build-commands:
-      - install -Dm644 -t /app/share/ghostty/embodied dist/katex.min.js dist/katex.min.css
-      - install -Dm644 -t /app/share/ghostty/embodied/fonts dist/fonts/*.woff2
-      - install -Dm644 LICENSE /app/share/ghostty/embodied/KaTeX-LICENSE.txt
+  - name: md4c
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DBUILD_SHARED_LIBS=ON
+      - -DBUILD_HTML_LIBRARY=OFF
+      - -DBUILD_MD2HTML_EXECUTABLE=OFF
+    post-install:
+      - install -Dm644 ../LICENSE.md /app/share/licenses/md4c/LICENSE.md
     sources:
       - type: archive
-        url: https://registry.npmjs.org/katex/-/katex-0.16.22.tgz
-        sha256: e9e0d167db3175481cbadaff38e8d90b130f6a3ddb451a47e43c577fd511f365
+        url: https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0
+        archive-type: tar-gzip
+        sha256: 4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70
+
+  - name: lasem
+    buildsystem: meson
+    config-opts: [--libdir=lib, -Dintrospection=disabled, -Ddocumentation=disabled, -Dviewer=disabled]
+    cleanup: [/bin]
+    post-install:
+      - install -Dm644 ../COPYING /app/share/licenses/lasem/COPYING
+      - install -Dm644 ../itex2mml/COPYING.itex2MML /app/share/licenses/lasem/COPYING.itex2MML
+    sources:
+      - type: archive
+        url: https://codeload.github.com/LasemProject/lasem/tar.gz/e657038b7f348a91fabd06da192aedef137bd2f2
+        archive-type: tar-gzip
+        sha256: b97f9c66e95448dbd47f895e56a794457ba3fc75b10d2ceedff17cc644e709f5
 
   - name: bzip2-redirect
     buildsystem: simple

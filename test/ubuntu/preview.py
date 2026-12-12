@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/apprt/gtk"))
 
 from embodied import rules
-from embodied.document import render
 
 
 class PreviewTests(unittest.TestCase):
@@ -71,27 +70,6 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(rules.formula(value), "a+b")
         for value in ("$x $", "$5 and $10", "$", "$$$x$$$", "$a$ $b$", r"\$x$", "$a\nb$"):
             self.assertIsNone(rules.formula(value))
-
-    def test_markdown(self):
-        body = render("markdown", """# Title
-[example](https://example.com) [bad](javascript:bad)
-<script>alert(1)</script> ![image](https://example.com/leak)
-`$code$` **Test** $x+y$ and $5 and $10
-
-| A | B |
-| :- | -: |
-| 1 | |
-
-```python
-print("x")
-```
-""", "test.md").split("<body>")[1]
-        for fragment in ("<h1>Title", '<a href="https://example.com"', '<span class="math">$x+y$',
-                         '<td align="right"></td>', '<code class="language-python">', "<code>$code$"):
-            self.assertIn(fragment, body)
-        for fragment in ("<script>alert", "javascript:", "example.com/leak", "<img"):
-            self.assertNotIn(fragment, body)
-        self.assertEqual(body.count('class="math"'), 1)
 
 
 if __name__ == "__main__":
