@@ -80,16 +80,24 @@ def shell(text):
 
 
 def clipboard():
-    value = []
-    Gdk.Display.get_default().get_clipboard().read_text_async(
-        None, lambda cb, result: value.append(cb.read_text_finish(result)))
+    pending = []
+    clipboard = Gdk.Display.get_default().get_clipboard()
+    clipboard.read_text_async(None, lambda cb, result: pending.append(result))
     context = GLib.MainContext.default()
 
     def tick():
         while context.pending():
             context.iteration(False)
-        return value
-    return wait(tick, "clipboard")[0] or ""
+        return pending
+
+    result = wait(tick, "clipboard")[0]
+    try:
+        return clipboard.read_text_finish(result) or ""
+    except GLib.Error as error:
+        # The first read can precede the X11 selection ownership change.
+        if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND):
+            return ""
+        raise
 
 
 def copy(text):
