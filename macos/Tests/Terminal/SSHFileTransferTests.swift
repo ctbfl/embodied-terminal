@@ -156,6 +156,62 @@ struct SSHFileTransferTests {
         }
     }
 
+    @Test func downloadsPipelineMultipleRangesAndCheckLimitsBeforeCreatingFiles() throws {
+        try withSFTPServer { client, root in
+            let original = root.appendingPathComponent("large.png")
+            let target = root.appendingPathComponent("result.png")
+            let bytes = Data((0..<(SFTPClient.rangeSize * 2 + 987)).map { UInt8($0 % 251) })
+            try bytes.write(to: original)
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.download(original.path, to: target, maxBytes: bytes.count - 1, checkCancellation: {})
+            }
+            #expect(!FileManager.default.fileExists(atPath: target.path))
+            try client.download(original.path, to: target, maxBytes: bytes.count, checkCancellation: {})
+            #expect(try Data(contentsOf: target) == bytes)
+        }
+    }
+
+    @Test func largePDFShowsItsFirstPageAndReusesTheFetchedBlocks() throws {
+        try withSFTPServer { client, root in
+            let input = root.appendingPathComponent("sample.pdf")
+            let output = root.appendingPathComponent("copy.pdf")
+            let content = "1 0 0 rg 0 0 200 100 re f\n"
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>",
+                "<< /Length \(content.utf8.count) >>\nstream\n\(content)endstream",
+            ]
+            var pdf = "%PDF-1.4\n"
+            var table = "xref\n0 5\n0000000000 65535 f \n"
+            for (index, object) in objects.enumerated() {
+                table += String(format: "%010d 00000 n \n", pdf.utf8.count)
+                pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+            }
+            pdf += String(repeating: "% padding\n", count: 500_000)
+            let offset = pdf.utf8.count
+            pdf += table + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+            try Data(pdf.utf8).write(to: input)
+            let transfer = SSHFileTransfer(source: .init(alias: "example", route: .init(socket: "/unused", relayTarget: nil), shellPID: 9))
+            let delivered = PageDelivery()
+            let prefetch = PDFPreview.prefetch(client: client, transfer: transfer) { frame in
+                #expect(frame.width == 808 && frame.height == 432)
+                #expect(!FileManager.default.fileExists(atPath: output.path))
+                delivered.fulfill()
+            }
+            try client.download(input.path, to: output, maxBytes: pdf.utf8.count, prefetch: prefetch, checkCancellation: {})
+            #expect(delivered.wasCalled)
+            #expect(try Data(contentsOf: output) == Data(pdf.utf8))
+        }
+    }
+
+    private final class PageDelivery: @unchecked Sendable {
+        private let lock = NSLock()
+        private var called = false
+        var wasCalled: Bool { lock.withLock { called } }
+        func fulfill() { lock.withLock { called = true } }
+    }
+
     private func withSFTPServer(
         log: Pipe? = nil,
         _ body: (SFTPClient, URL) throws -> Void

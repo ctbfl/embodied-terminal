@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 enum FilePreviewRenderer: String, Hashable, Sendable {
     case hidden, text, code, markdown, image, video, audio, pdf
 
+    var streamsRemotely: Bool { self == .audio || self == .video }
+
     var readsText: Bool { self == .text || self == .code || self == .markdown }
 
     var title: String {

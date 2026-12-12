@@ -18,6 +18,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     private var monitor: Task<Void, Never>?
     private var documentTask: Task<Void, Never>?
     private var clipboardLookup: Task<Void, Never>?
+    private var clipboardValidity: Task<Void, Never>?
     private var clipboardTransfer: SSHFileTransfer?
 
     struct ClipboardFilePath: Sendable {
@@ -27,12 +28,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
 
     private enum LocalPreviewContents: Sendable {
         case media(FilePreviewRenderer)
+        case image(CompactImage)
         case markdown(MarkdownPreviewDocument)
         case text(String, code: (language: String, lineStarts: [Int])?)
     }
 
     private enum PreparedClipboardFile: Sendable {
-        case video(String, SFTPClient.ReadableFile)
+        case stream(String, SFTPClient.ReadableFile)
         case local(URL, URL, LocalPreviewContents)
     }
 
@@ -58,12 +60,12 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     nonisolated private static func copiedPath(from selection: String) -> String? {
+        guard selection.utf8.count <= 8192 else { return nil }
         let path = pathText(from: selection)
+        guard !path.isEmpty, isValidPath(path) else { return nil }
         let hasUnsupportedHome = path.hasPrefix("~") && !path.hasPrefix("~/")
         let hasRemoteSpecifier = path.range(of: #"^[^/]+:/"#, options: .regularExpression) != nil
-        guard !path.isEmpty, !path.hasSuffix("/"),
-              !path.hasPrefix("file:"), !hasRemoteSpecifier, !hasUnsupportedHome,
-              isValidPath(path) else { return nil }
+        guard !path.hasSuffix("/"), !path.hasPrefix("file:"), !hasRemoteSpecifier, !hasUnsupportedHome else { return nil }
         return path
     }
 
@@ -82,8 +84,11 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     nonisolated static func explicitLocalURL(from selection: String, rules: FilePreviewRules = .init()) -> URL? {
+        // Allow percent encoding of every byte of a 4096-byte path plus its URL prefix.
+        guard selection.utf8.count <= 16384 else { return nil }
         let path = pathText(from: selection)
-        guard let file = URL(string: path), renderer(forLocalFile: file, rules: rules) != nil else { return nil }
+        guard path.prefix(5).lowercased() == "file:", let file = URL(string: path),
+              renderer(forLocalFile: file, rules: rules) != nil else { return nil }
         return file
     }
 
@@ -188,10 +193,10 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         resetTransfer()
         let filename = (path as NSString).lastPathComponent
         let destination = source.displayName
-        panel.showMessage(renderer == .video ? "Opening video from \(destination)…" : "Downloading from \(destination)…")
+        panel.showLoading()
         panel.begin(filename: filename, destination: destination, fallbackScreen: window?.screen, anchoredAt: anchor)
-        guard let maxBytes = renderer.byteLimit else {
-            openRemoteVideo(path, source: source, filename: filename, in: panel)
+        guard !renderer.streamsRemotely, let maxBytes = renderer.byteLimit else {
+            openRemoteStream(path, source: source, filename: filename, limit: renderer.byteLimit, in: panel)
             return
         }
 
@@ -207,18 +212,26 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         self.directory = directory
 
         let file = directory.appendingPathComponent(filename)
-        let transfer = SSHFileTransfer(source: source)
+        let transfer = PreviewConnections.take(source)
         self.transfer = transfer
+        let firstPage: @MainActor @Sendable (CGImage) -> Void = { [weak self, weak panel] frame in
+            guard self?.transfer === transfer else { return }
+            panel?.showFirstPage(frame)
+        }
         monitor = Task {
             do {
                 try await transfer.perform { client in
-                    try client.download(path, to: file, maxBytes: maxBytes, checkCancellation: transfer.checkCancellation)
+                    let prefetch = renderer == .pdf ? PDFPreview.prefetch(client: client, transfer: transfer) { frame in
+                        Task { @MainActor in firstPage(frame) }
+                    } : nil
+                    try client.download(path, to: file, maxBytes: maxBytes, prefetch: prefetch,
+                                        checkCancellation: transfer.checkCancellation)
                 }
                 try Task.checkCancellation()
-                transfer.cancel()
+                PreviewConnections.release(transfer, for: source)
                 self.transfer = nil
                 self.monitor = nil
-                present(file, renderer: renderer)
+                present(file, renderer: renderer, origin: .remote(source, path))
             } catch is CancellationError {
                 return
             } catch {
@@ -229,25 +242,24 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
     }
 
-    private func openRemoteVideo(_ path: String, source: SSHFileTransfer.Source, filename: String, in panel: MediaPreviewPanel) {
+    private func openRemoteStream(_ path: String, source: SSHFileTransfer.Source, filename: String, limit: Int?, in panel: MediaPreviewPanel) {
         let transfer = SSHFileTransfer(source: source)
         self.transfer = transfer
         monitor = Task { [weak self, weak panel] in
             do {
-                let file = try await transfer.perform { try $0.openReadableFile(path) }
+                let stream = try await RemoteVideoStream.open(path: path, transfer: transfer, limit: limit)
                 guard let self, let panel, !Task.isCancelled else {
                     transfer.cancel()
                     return
                 }
                 self.transfer = nil
                 self.monitor = nil
-                let stream = RemoteVideoStream(transfer: transfer, file: file, path: path)
-                self.presentRemoteVideo(stream, path: path, source: source, filename: filename, in: panel)
+                self.presentRemoteStream(stream, path: path, source: source, filename: filename, in: panel)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                self.fail("Could not open the remote video. \(error.localizedDescription)")
+                self.fail("Could not open the remote media. \(error.localizedDescription)")
             }
         }
     }
@@ -259,59 +271,86 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         relativeTo window: NSWindow?,
         isCurrent: @escaping @MainActor () -> Bool
     ) {
-        cancelClipboardLookup()
-        let transfer = SSHFileTransfer(source: source)
+        resetTransfer()
+        let panel = makePanel()
+        panel.showLoading()
+        panel.begin(filename: (selection.path as NSString).lastPathComponent, destination: source.displayName,
+                    fallbackScreen: window?.screen)
+        let transfer = selection.renderer.streamsRemotely ? SSHFileTransfer(source: source) : PreviewConnections.take(source)
         clipboardTransfer = transfer
-        clipboardLookup = Task { [weak self, weak window] in
+        // A slow read must not leave a spinner over a different pane or app.
+        clipboardValidity = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, self?.clipboardTransfer === transfer else { return }
+                if !isCurrent() { self?.dismiss(); return }
+            }
+        }
+        let firstPage: @MainActor @Sendable (CGImage) -> Void = { [weak self, weak panel] frame in
+            guard self?.clipboardTransfer === transfer, isCurrent() else { return }
+            panel?.showFirstPage(frame)
+        }
+        clipboardLookup = Task { [weak self, weak panel] in
             var unusedDirectory: URL?
-            var streaming = false
+            var handedOff = false
             defer {
-                if !streaming { transfer.cancel() }
+                if !handedOff { transfer.cancel() }
                 if let unusedDirectory { try? FileManager.default.removeItem(at: unusedDirectory) }
                 if self?.clipboardTransfer === transfer {
                     self?.clipboardTransfer = nil
                     self?.clipboardLookup = nil
+                    self?.clipboardValidity?.cancel()
+                    self?.clipboardValidity = nil
+                    if !handedOff, panel?.isLoading == true { panel?.close() }
                 }
             }
 
             do {
                 let prepared = try await transfer.perform(access: .clipboardPreview) { client in
                     try Self.prepareClipboardFile(selection, source: source, lastShellDirectory: lastShellDirectory,
-                                                  client: client, checkCancellation: transfer.checkCancellation)
+                                                  client: client, transfer: transfer, firstPage: firstPage)
                 }
                 switch prepared {
-                case let .video(path, file):
+                case let .stream(path, file):
                     let stream = RemoteVideoStream(transfer: transfer, file: file, path: selection.path)
-                    guard try await stream.asset.load(.isPlayable), !Task.isCancelled, isCurrent(), let self else { return }
-                    let panel = self.beginClipboardPreview(selection, source: source, relativeTo: window)
-                    streaming = true
-                    self.presentRemoteVideo(stream, path: path, source: source,
+                    guard try await stream.asset.load(.isPlayable), !Task.isCancelled, isCurrent(), let self, let panel,
+                          self.clipboardTransfer === transfer else { return }
+                    handedOff = true
+                    self.presentRemoteStream(stream, path: path, source: source,
                                             filename: (selection.path as NSString).lastPathComponent, in: panel)
                 case let .local(folder, file, contents):
                     unusedDirectory = folder
-                    if selection.renderer == .audio {
-                        guard try await AVURLAsset(url: file).load(.isPlayable) else { return }
-                    }
-                    guard !Task.isCancelled, isCurrent(), let self,
+                    guard !Task.isCancelled, isCurrent(), let self, let panel, self.clipboardTransfer === transfer,
                           let view = Self.makePreviewView(file: file, contents: contents) else { return }
-                    let panel = self.beginClipboardPreview(selection, source: source, relativeTo: window)
+                    PreviewConnections.release(transfer, for: source)
+                    handedOff = true
                     self.directory = folder
                     unusedDirectory = nil
                     panel.showMedia(view, file: file, supportsImageZoom: selection.renderer == .image)
                 }
+            } catch SFTPClient.Failure.status(2, _) {
+                // Ordinary clipboard text can look like a path that does not exist.
+                return
             } catch {
-                // Ordinary clipboard contents often aren't file paths.
+                guard !Task.isCancelled, self?.clipboardTransfer === transfer, isCurrent() else { return }
+                panel?.showMessage("Could not load preview. " + error.localizedDescription)
             }
         }
     }
 
     private nonisolated static func prepareClipboardFile(
         _ selection: ClipboardFilePath, source: SSHFileTransfer.Source, lastShellDirectory: String?,
-        client: SFTPClient, checkCancellation: () throws -> Void
+        client: SFTPClient, transfer: SSHFileTransfer, firstPage: @escaping @MainActor @Sendable (CGImage) -> Void
     ) throws -> PreparedClipboardFile {
         let (path, handle) = try client.openClipboardPreviewFile(selection.path, shellPID: source.shellPID,
                                                                lastShellDirectory: lastShellDirectory)
-        if selection.renderer == .video { return .video(path, handle) }
+        if selection.renderer.streamsRemotely {
+            if let limit = selection.renderer.byteLimit, handle.size > limit {
+                try? client.close(handle)
+                throw SFTPClient.Failure.fileTooLarge
+            }
+            return .stream(path, handle)
+        }
         defer { try? client.close(handle) }
         guard let limit = selection.renderer.byteLimit, handle.size <= Int64(limit) else { throw SFTPClient.Failure.fileTooLarge }
 
@@ -320,8 +359,12 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             let file = folder.appendingPathComponent((selection.path as NSString).lastPathComponent)
-            try client.copy(handle, to: file, checkCancellation: checkCancellation)
-            let contents = try readContents(file, renderer: selection.renderer)
+            let prefetch = selection.renderer == .pdf ? PDFPreview.prefetch(client: client, transfer: transfer) { frame in
+                Task { @MainActor in firstPage(frame) }
+            } : nil
+            try client.copyPreview(handle, path: path, to: file, prefetch: prefetch, checkCancellation: transfer.checkCancellation)
+            try transfer.checkCancellation()
+            let contents = try readContents(file, renderer: selection.renderer, origin: .remote(source, path))
             return .local(folder, file, contents)
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -329,20 +372,10 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
     }
 
-    private func beginClipboardPreview(
-        _ selection: ClipboardFilePath, source: SSHFileTransfer.Source, relativeTo window: NSWindow?
-    ) -> MediaPreviewPanel {
-        clipboardLookup = nil
-        clipboardTransfer = nil
-        let panel = makePanel()
-        resetTransfer()
-        panel.begin(filename: (selection.path as NSString).lastPathComponent, destination: source.displayName,
-                    fallbackScreen: window?.screen)
-        return panel
-    }
-
     private static func makePreviewView(file: URL, contents: LocalPreviewContents) -> NSView? {
         switch contents {
+        case .image(let preview):
+            return CompactImageView(preview, file: file)
         case .markdown(let document):
             return MarkdownPreviewView.make(document: document)
         case let .text(text, code):
@@ -360,25 +393,24 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             if renderer == .image {
                 guard let image = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(image) > 0 else { return nil }
             }
-            if renderer == .pdf, PDFDocument(url: file) == nil { return nil }
             guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return nil }
             preview.previewItem = file as NSURL
             return preview
         }
     }
 
-    private func presentRemoteVideo(
+    private func presentRemoteStream(
         _ stream: RemoteVideoStream, path: String, source: SSHFileTransfer.Source, filename: String, in panel: MediaPreviewPanel
     ) {
         let playback = makeVideoPlayback()
-        let copy = MediaPreviewPanel.RemoteCopy(filename: filename) { destination in
-            try await Self.saveRemoteVideo(path, source: source, to: destination)
+        let copy = MediaPreviewPanel.RemoteCopy(filename: filename, isAudio: stream.isAudio) { destination in
+            try await Self.saveRemoteStream(path, source: source, to: destination)
         }
         panel.showMedia(playback.view, remoteCopy: copy)
         playback.play(stream: stream)
     }
 
-    private nonisolated static func saveRemoteVideo(_ path: String, source: SSHFileTransfer.Source, to destination: URL)
+    private nonisolated static func saveRemoteStream(_ path: String, source: SSHFileTransfer.Source, to destination: URL)
         async throws {
         let transfer = SSHFileTransfer(source: source)
         defer { transfer.cancel() }
@@ -397,8 +429,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     func cancelPendingPreview() {
-        cancelClipboardLookup()
-        guard monitor != nil || documentTask != nil else { return }
+        guard clipboardLookup != nil || monitor != nil || documentTask != nil else { return }
         dismiss()
     }
 
@@ -407,10 +438,10 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         panel?.close()
     }
 
-    private func present(_ file: URL, renderer: FilePreviewRenderer) {
+    private func present(_ file: URL, renderer: FilePreviewRenderer, origin: MarkdownPreviewDocument.Origin? = nil) {
         guard let panel else { return }
-        if renderer.readsText {
-            presentTextFile(file, renderer: renderer, in: panel)
+        if renderer.readsText || renderer == .pdf || (renderer == .image && file.pathExtension.lowercased() != "gif") {
+            presentPreparedFile(file, renderer: renderer, origin: origin ?? .local(file), in: panel)
             return
         }
         if renderer == .video {
@@ -436,11 +467,12 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         return playback
     }
 
-    private func presentTextFile(_ file: URL, renderer: FilePreviewRenderer, in panel: MediaPreviewPanel) {
-        panel.showMessage("Reading file…")
+    private func presentPreparedFile(_ file: URL, renderer: FilePreviewRenderer, origin: MarkdownPreviewDocument.Origin,
+                                     in panel: MediaPreviewPanel) {
+        if !panel.isLoading { panel.showLoading() }
         let read = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try Self.readContents(file, renderer: renderer)
+            return try Self.readContents(file, renderer: renderer, origin: origin)
         }
         documentTask = Task { [weak self] in
             let result = await withTaskCancellationHandler { await read.result } onCancel: { read.cancel() }
@@ -449,7 +481,9 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             switch result {
             case .success(let contents):
                 if let view = Self.makePreviewView(file: file, contents: contents) {
-                    self.panel?.showMedia(view, file: file)
+                    self.panel?.showMedia(view, file: file, supportsImageZoom: renderer == .image)
+                } else {
+                    self.fail("Could not display the file.")
                 }
             case .failure(let error):
                 self.fail("Could not open the file. \(error.localizedDescription)")
@@ -457,7 +491,13 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
         }
     }
 
-    private nonisolated static func readContents(_ file: URL, renderer: FilePreviewRenderer) throws -> LocalPreviewContents {
+    private nonisolated static func readContents(_ file: URL, renderer: FilePreviewRenderer,
+                                                 origin: MarkdownPreviewDocument.Origin) throws -> LocalPreviewContents {
+        if renderer == .pdf, PDFDocument(url: file) == nil { throw CocoaError(.fileReadCorruptFile) }
+        if renderer == .image, file.pathExtension.lowercased() != "gif" {
+            guard let bitmap = CompactImage(file) else { throw CocoaError(.fileReadCorruptFile) }
+            return .image(bitmap)
+        }
         guard renderer.readsText, let limit = renderer.byteLimit else { return .media(renderer) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
@@ -467,7 +507,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
         try Task.checkCancellation()
-        if renderer == .markdown { return .markdown(try MarkdownPreviewDocument(source: source)) }
+        if renderer == .markdown { return .markdown(try MarkdownPreviewDocument(source: source, origin: origin)) }
         if renderer == .code, let language = FilePreviewRules.codeLanguage(forPath: file.path) {
             return .text(source, code: (language, CodePreviewLineNumbers.lineStarts(in: source)))
         }
@@ -503,6 +543,8 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
     }
 
     private func cancelClipboardLookup() {
+        clipboardValidity?.cancel()
+        clipboardValidity = nil
         clipboardLookup?.cancel()
         clipboardLookup = nil
         clipboardTransfer?.cancel()

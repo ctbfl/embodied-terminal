@@ -3,12 +3,12 @@ import Foundation
 
 /// Serializes directory lookups and file transfers on one SFTP subsystem.
 final class SSHFileTransfer: @unchecked Sendable {
-    struct Route: Sendable {
+    struct Route: Hashable, Sendable {
         let socket: String
         let relayTarget: String?
     }
 
-    struct Source: Sendable {
+    struct Source: Hashable, Sendable {
         let alias: String
         let route: Route
         let shellPID: UInt32
@@ -25,6 +25,10 @@ final class SSHFileTransfer: @unchecked Sendable {
 
     init(source: Source) {
         self.source = source
+    }
+
+    var isRunning: Bool {
+        stateLock.withLock { !cancelled && process?.isRunning == true }
     }
 
     func cancel() {
@@ -124,6 +128,13 @@ final class SFTPClient {
     struct ReadableFile: Sendable {
         fileprivate let handle: Data
         let size: Int64
+        let modified: UInt32?
+    }
+
+    private struct Attributes {
+        let size: UInt64?
+        let mode: UInt32
+        let modified: UInt32?
     }
 
     static let rangeSize = 512 * 1024
@@ -190,12 +201,16 @@ final class SFTPClient {
             return data.subdata(in: offset..<(offset + count))
         }
 
-        mutating func attributes() throws -> (size: UInt64?, mode: UInt32) {
+        mutating func attributes() throws -> Attributes {
             let flags = try getInt()
             let size = flags & 1 != 0 ? try take(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } : nil
             if flags & 2 != 0 { _ = try take(8) }
             let mode = flags & 4 != 0 ? try getInt() : 0
-            if flags & 8 != 0 { _ = try take(8) }
+            var modified: UInt32?
+            if flags & 8 != 0 {
+                _ = try getInt() // atime
+                modified = try getInt()
+            }
             if flags & 0x80000000 != 0 {
                 let count = try getInt()
                 guard count <= 4096 else { throw Failure.invalidResponse }
@@ -204,7 +219,7 @@ final class SFTPClient {
                     _ = try getBytes()
                 }
             }
-            return (size, mode)
+            return Attributes(size: size, mode: mode, modified: modified)
         }
     }
 
@@ -317,12 +332,12 @@ final class SFTPClient {
             var request = Packet()
             request.put(handle)
             var reply = try exchange(.fstat, payload: request, expecting: .attributes)
-            let (size, mode) = try reply.attributes()
-            let kind = mode & 0o170000
-            guard kind == 0 || kind == 0o100000, let size, let length = Int64(exactly: size), length > 0 else {
+            let attributes = try reply.attributes()
+            let kind = attributes.mode & 0o170000
+            guard kind == 0 || kind == 0o100000, let size = attributes.size, let length = Int64(exactly: size), length > 0 else {
                 throw Failure.unreadableVideo
             }
-            return ReadableFile(handle: handle, size: length)
+            return ReadableFile(handle: handle, size: length, modified: attributes.modified)
         } catch {
             try? close(handle)
             throw error
@@ -370,7 +385,7 @@ final class SFTPClient {
         return result
     }
 
-    func copy(_ file: ReadableFile, to url: URL, checkCancellation: () throws -> Void) throws {
+    func copy(_ file: ReadableFile, to url: URL, prefetched: [Int64: Data] = [:], checkCancellation: () throws -> Void) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -379,7 +394,9 @@ final class SFTPClient {
         var offset: Int64 = 0
         while offset < file.size {
             try checkCancellation()
-            let data = try readRange(file, offset: offset, length: Int(min(Int64(Self.rangeSize), file.size - offset)))
+            let length = Int(min(Int64(Self.rangeSize), file.size - offset))
+            let data = try prefetched[offset] ?? readRange(file, offset: offset, length: length)
+            guard data.count == length else { throw Failure.incompleteFile }
             try output.write(contentsOf: data)
             offset += Int64(data.count)
         }
@@ -426,26 +443,65 @@ final class SFTPClient {
         }
     }
 
-    func download(_ path: String, to url: URL, maxBytes: Int, checkCancellation: () throws -> Void) throws {
-        try checkCancellation()
-        let handle = try openForReading(path)
-        defer { try? close(handle) }
+    // A client belongs to one pinned SSH subsystem. Revalidate the open handle
+    // before every cache hit, including paths that have been replaced or relinked.
+    private final class CachedFile {
+        let modified: UInt32
+        let data: Data
 
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
+        init(modified: UInt32, data: Data) {
+            self.modified = modified
+            self.data = data
         }
-        let local = try FileHandle(forWritingTo: url)
-        defer { try? local.close() }
+    }
+
+    private let previews: NSCache<NSData, CachedFile> = {
+        let cache = NSCache<NSData, CachedFile>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 32
+        return cache
+    }()
+
+    typealias Prefetch = (ReadableFile) throws -> [Int64: Data]
+
+    func download(_ path: String, to url: URL, maxBytes: Int, prefetch: Prefetch? = nil,
+                  checkCancellation: () throws -> Void) throws {
+        try checkCancellation()
+        let file = try openRegularFile(path)
+        defer { try? close(file) }
+        guard file.size <= maxBytes else { throw Failure.fileTooLarge }
         let deadline = ContinuousClock.now + .seconds(60)
-        var offset: UInt64 = 0
-        while true {
+        try copyPreview(file, path: path, to: url, prefetch: prefetch) {
             try checkCancellation()
             guard .now < deadline else { throw Failure.timedOut }
-            guard let bytes = try read(handle: handle, offset: offset, length: 32 * 1024) else { return }
-            offset += UInt64(bytes.count)
-            guard offset <= UInt64(maxBytes) else { throw Failure.fileTooLarge }
-            try local.write(contentsOf: bytes)
         }
+    }
+
+    /// Returns true when the file was served from the session cache.
+    @discardableResult
+    func copyPreview(_ file: ReadableFile, path: String, to url: URL, prefetch: Prefetch? = nil,
+                     checkCancellation: () throws -> Void) throws -> Bool {
+        try checkCancellation()
+        // SFTP v3 reports whole seconds. Do not cache a file while its current
+        // timestamp can still cover several updates, or when no timestamp exists.
+        let key = Data(path.utf8) as NSData
+        guard file.size <= 16 * 1024 * 1024, let modified = file.modified, modified > 0,
+              TimeInterval(modified) + 2 < Date().timeIntervalSince1970 else {
+            previews.removeObject(forKey: key)
+            try copy(file, to: url, prefetched: prefetch?(file) ?? [:], checkCancellation: checkCancellation)
+            return false
+        }
+        if let hit = previews.object(forKey: key), hit.data.count == file.size, hit.modified == modified {
+            try hit.data.write(to: url)
+            return true
+        }
+        previews.removeObject(forKey: key)
+        try copy(file, to: url, prefetched: prefetch?(file) ?? [:], checkCancellation: checkCancellation)
+        try checkCancellation()
+        if let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count == file.size {
+            previews.setObject(CachedFile(modified: modified, data: data), forKey: key, cost: data.count)
+        }
+        return false
     }
 
     func directories(in path: String, matching prefix: String) throws -> [String] {

@@ -1,9 +1,10 @@
 import AVFoundation
 import UniformTypeIdentifiers
 
-/// Supplies AVFoundation with byte ranges from an open SFTP file.
+/// Supplies AVFoundation with audio and video byte ranges from an open SFTP file.
 final class RemoteVideoStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     let asset: AVURLAsset
+    let isAudio: Bool
 
     private let transfer: SSHFileTransfer
     private let contentType: String
@@ -17,12 +18,30 @@ final class RemoteVideoStream: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     private var paused = false
     private var bytesPerSecond = Double(8 * 1024 * 1024)
 
+    static func open(path: String, transfer: SSHFileTransfer, limit: Int? = nil,
+                     access: SSHFileTransfer.Access = .checkRemoteShell) async throws -> RemoteVideoStream {
+        try await withTaskCancellationHandler {
+            let file = try await transfer.perform(access: access) { client in
+                let full = path.hasPrefix("~/") ? try client.realPath(".") + "/" + path.dropFirst(2) : path
+                return try client.openRegularFile(full)
+            }
+            try Task.checkCancellation()
+            if let limit, file.size > limit { throw SFTPClient.Failure.fileTooLarge }
+            let stream = RemoteVideoStream(transfer: transfer, file: file, path: path)
+            guard try await stream.asset.load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
+            try Task.checkCancellation()
+            return stream
+        } onCancel: { transfer.cancel() }
+    }
+
     init(transfer: SSHFileTransfer, file: SFTPClient.ReadableFile, path: String) {
         self.transfer = transfer
         size = file.size
         cache = BlockCache(file: file)
         let ext = (path as NSString).pathExtension.lowercased()
-        contentType = (UTType(filenameExtension: ext) ?? .mpeg4Movie).identifier
+        let type = UTType(filenameExtension: ext) ?? .mpeg4Movie
+        contentType = type.identifier
+        isAudio = type.conforms(to: .audio)
         asset = AVURLAsset(url: URL(string: "embodied-sftp://video/\(UUID().uuidString).\(ext)")!)
         super.init()
         asset.resourceLoader.setDelegate(self, queue: queue)

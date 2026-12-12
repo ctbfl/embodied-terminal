@@ -37,7 +37,7 @@ Click an OSC 8 `file://` link to preview a supported file.
 | Documents | PDF, and Markdown with LaTeX display formulas |
 | Audio | MP3, WAV, M4A, AIFF |
 
-Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file to your Mac. Remote previews support files up to 100 MB, and Markdown files can be up to 4 MB.
+Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file to your Mac. Remote audio and video stream on demand. Large PDFs can show the first page while the full document downloads. Remote images, audio and PDFs have a 100 MiB limit, Markdown has a 4 MiB limit and text or code has a 1 MiB limit.
 
 ### Read your agent's notes with the formulas rendered
 

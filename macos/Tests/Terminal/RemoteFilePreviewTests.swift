@@ -4,6 +4,21 @@ import Testing
 
 @Suite
 struct RemoteFilePreviewTests {
+    @MainActor @Test func remoteClipboardPreviewShowsLoadingBeforeIOAndCleansUpOnCancel() throws {
+        let preview = MediaFilePreview()
+        defer { preview.dismiss() }
+        let route = SSHFileTransfer.Route(socket: "/tmp/absent-\(UUID().uuidString)/s", relayTarget: nil)
+        let source = SSHFileTransfer.Source(alias: "lab.example.org", route: route, shellPID: 9)
+        let selection = try #require(MediaFilePreview.clipboardFilePath(from: "/reports/results.pdf"))
+        preview.showClipboardFile(selection, source: source, relativeTo: nil) { true }
+        let panel = try #require(NSApp.windows.first { $0.delegate === preview } as? MediaPreviewPanel)
+        #expect(panel.isVisible && panel.isLoading && !panel.isKeyWindow)
+        panel.toggleExpanded()
+        #expect(!panel.expanded)
+        preview.cancelPendingPreview()
+        #expect(!panel.isVisible && !panel.isLoading)
+    }
+
     @Test func acceptsAnAbsoluteMediaPathWithLiteralUnicodeAndPunctuation() {
         let path = "/tmp/caf\u{e9} + @100%.png"
         #expect(MediaFilePreview.clipboardFilePath(from: path)?.path == path)
