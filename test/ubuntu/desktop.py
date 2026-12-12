@@ -259,6 +259,25 @@ def exercise(out, fixture):
     assert large["X"] == max(10, anchor_x - 16 - large["WIDTH"]), large
     assert large["Y"] == anchor_y + 16, large
     xdo("windowfocus", "--sync", zoom)
+    # A stale motion offset can throw the window across the screen and
+    # return it to the right place before button release. Check the path.
+    label = next(n for n in nodes(app) if n.get_role() == Atspi.Role.LABEL
+                 and n.get_name() == fixture.name)
+    title = bounds(label)
+    grab_x, grab_y = title.x + 30, title.y + title.height // 2
+    xdo("mousemove", "--window", zoom, grab_x, grab_y, "sleep", 0.1, "mousedown", 1)
+    try:
+        for start, end in [(0, 240), (240, 0)]:
+            step = 6 if start < end else -6
+            for pos in range(start, end, step):
+                xdo("mousemove", large["X"] + grab_x + pos + step, large["Y"] + grab_y)
+                current = geometry(zoom)
+                assert large["X"] - 2 <= current["X"] <= large["X"] + 242, current
+                assert abs(current["Y"] - large["Y"]) <= 2, current
+            wait(lambda: abs(geometry(zoom)["X"] - large["X"] - end) <= 2, "expanded preview drag")
+    finally:
+        xdo("mouseup", 1)
+    print("Verified expanded preview stays on the drag path through a reversal")
     button("Actual pixels", zoom)
     shown("100%")
     xdo("key", "ctrl+equal")
