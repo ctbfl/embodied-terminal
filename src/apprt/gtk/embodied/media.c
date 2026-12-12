@@ -249,8 +249,8 @@ static void refined(GObject *obj, GAsyncResult *res, gpointer data) {
         g_set_object(&v->image.texture, tex);
     } else if (!v->closed && err)
         pane_alert(v->pane, err->message);
-    if (!tex || (guint)gdk_texture_get_width(tex) >= v->image.width ||
-        (guint)gdk_texture_get_width(tex) < v->decode_width)
+    if (!tex || texture_edge(tex) >= MAX(v->image.width, v->image.height) ||
+        texture_edge(tex) < MAX(v->decode_width, v->decode_height))
         g_clear_pointer(&v->bytes, g_bytes_unref);
     else if (!v->closed && v->zoom > 0)
         request_detail(v, v->zoom);
@@ -259,11 +259,14 @@ static void refined(GObject *obj, GAsyncResult *res, gpointer data) {
 
 static void request_detail(Preview *v, double factor) {
     if (!v->bytes || v->decoding || v->image.animation) return;
-    int current_width = gdk_texture_get_width(v->image.texture);
-    if (factor * v->image.width <= current_width) return;
-    double target = MIN(1., MAX(factor, 1.5 * current_width / v->image.width));
-    v->decode_width = MAX(1, (int)round(target * v->image.width));
-    v->decode_height = MAX(1, (int)round(target * v->image.height));
+    guint edge = MAX(v->image.width, v->image.height);
+    guint loaded = texture_edge(v->image.texture);
+    if (factor * edge <= loaded) return;
+    double target = MIN(1., MAX(factor, 1.5 * loaded / edge));
+    // Rounding down the short side can leave the decoded image a pixel
+    // below the requested scale and prematurely end progressive zoom.
+    v->decode_width = ceil(target * v->image.width);
+    v->decode_height = ceil(target * v->image.height);
     v->decoding = TRUE;
     g_autoptr(GTask) task = g_task_new(NULL, v->stop, refined, preview_ref(v));
     g_task_set_task_data(task, v, NULL);

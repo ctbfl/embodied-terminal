@@ -12,6 +12,9 @@ typedef struct {
     guint delay;
     guint width, height;
 } Image;
+static inline guint texture_edge(GdkTexture *texture) {
+    return MAX(gdk_texture_get_width(texture), gdk_texture_get_height(texture));
+}
 void image_clear(Image *image);
 gboolean image_decode(Image *image, GBytes *bytes, int w, int h, GCancellable *stop, GError **error);
 GBytes *read_file(const char *path, const Session *session, gsize limit, gboolean partial,

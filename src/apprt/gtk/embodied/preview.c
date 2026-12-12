@@ -407,7 +407,7 @@ static gboolean load(Preview *v, GError **error) {
         }
     } else if (v->kind == IMAGE) {
         if (!image_decode(&v->image, v->bytes, 860, 590, v->stop, error)) return FALSE;
-        if (v->image.animation || v->image.width <= (guint)gdk_texture_get_width(v->image.texture))
+        if (v->image.animation || MAX(v->image.width, v->image.height) <= texture_edge(v->image.texture))
             g_clear_pointer(&v->bytes, g_bytes_unref);
     } else if (v->kind == PDF) {
         v->page = 1;
