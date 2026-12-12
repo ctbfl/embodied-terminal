@@ -51,7 +51,7 @@ typedef enum {
 typedef struct {
     GObject parent;
     GdkTexture *texture;
-    int width, height;
+    int width, height, scale;
 } InlinePicture;
 typedef GObjectClass InlinePictureClass;
 
@@ -80,13 +80,14 @@ static void inline_picture_class_init(InlinePictureClass *klass) {
     G_OBJECT_CLASS(klass)->dispose = picture_dispose;
 }
 static void inline_picture_init(InlinePicture *pic) {
+    pic->scale = 1;
 }
 
 static void fit_picture(InlinePicture *pic, int width) {
     if (!pic->texture) return;
     int w = gdk_texture_get_width(pic->texture);
     int h = gdk_texture_get_height(pic->texture);
-    int new_width = MIN(width, w);
+    int new_width = MIN(width, (w + pic->scale - 1) / pic->scale);
     int new_height = MAX(1, (int)round((double)h * new_width / w));
     if (pic->width == new_width && pic->height == new_height) return;
     pic->width = new_width;
@@ -121,7 +122,10 @@ typedef struct {
     gboolean formula, dark;
     GString *text, *math;
     const char *bracket;
-    int bracket_bytes, bracket_chars;
+    int bracket_bytes, bracket_chars, display_end;
+    gsize soft_break;
+    GtkTextTag *center;
+    int scale;
     GArray *ranges;
     int chars, depth, list_depth;
     guint stack[128], lists[64], column;
@@ -223,7 +227,8 @@ static GdkTexture *typeset(Document *d, const char *tex) {
     LsmDomView *view = lsm_dom_document_create_view(LSM_DOM_DOCUMENT(doc));
     double w, h;
     lsm_dom_view_get_size(view, &w, &h, NULL);
-    double scale = d->formula ? 2.0 : 1.3;
+    // Keep logical sizes stable on HiDPI displays within the same pixel budget.
+    double scale = d->formula ? 2.0 : 1.3 * d->scale;
     if (w > 0 && h > 0 && w * scale <= 4096 && h * scale <= 2048) {
         int width = ceil(w * scale) + 4, height = ceil(h * scale) + 4;
         if ((guint)(width * height) <= d->pixels) {
@@ -266,8 +271,13 @@ static int equation(Document *d, const char *tex) {
         else
             append(d, tex, -1);
     } else {
+        gboolean display = !d->columns && (tex[0] == '\\' || tex[1] == '$');
+        if (display && d->soft_break && d->text->len == d->soft_break)
+            d->text->str[d->soft_break - 1] = '\n';
+        gboolean block = display && (!d->text->len || d->text->str[d->text->len - 1] == '\n');
         append(d, tex, -1);
         end(d)->detail = g_strdup(tex);
+        if (block) d->display_end = d->chars;
     }
     return 0;
 }
@@ -688,7 +698,8 @@ static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
         append(d, "\n", 1);
         break;
     case MD_TEXT_SOFTBR:
-        append(d, " ", 1);
+        append(d, d->display_end == d->chars ? "\n" : " ", 1);
+        if (!d->bracket) d->soft_break = d->text->len;
         break;
     case MD_TEXT_LATEXMATH:
         g_string_append_len(d->math, s, size);
@@ -905,13 +916,14 @@ static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) texture = g_task_propagate_pointer(G_TASK(result), &error);
     r->loading = FALSE;
-    if (texture && r->style == MATH) {
-        r->image = g_steal_pointer(&texture);
-    } else if (texture && reserve_picture(d, pixel_count(texture))) {
+    if (texture && (r->style == MATH || reserve_picture(d, pixel_count(texture)))) {
         if (!r->picture) r->picture = g_object_new(inline_picture_get_type(), NULL);
         r->picture->texture = g_steal_pointer(&texture);
+        if (r->style == MATH)
+            r->picture->scale = d->scale;
+        else
+            g_queue_push_tail(&d->resident, r);
         fit_picture(r->picture, 1200);
-        g_queue_push_tail(&d->resident, r);
         gdk_paintable_invalidate_contents(GDK_PAINTABLE(r->picture));
     }
     if (error) {
@@ -924,15 +936,6 @@ static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
     }
     r->ready = TRUE;
     schedule((EmbodiedDocument *)view);
-}
-
-static GdkPaintable *fit(GdkTexture *texture, int width) {
-    int w = gdk_texture_get_width(texture), h = gdk_texture_get_height(texture);
-    if (w <= width) return GDK_PAINTABLE(g_object_ref(texture));
-    float height = (float)h * width / w;
-    GtkSnapshot *s = gtk_snapshot_new();
-    gtk_snapshot_append_texture(s, texture, &GRAPHENE_RECT_INIT(0, 0, width, height));
-    return gtk_snapshot_free_to_paintable(s, &GRAPHENE_SIZE_INIT(width, height));
 }
 
 // GtkTextView is scrollable, so its natural height can be just one line.
@@ -1103,6 +1106,7 @@ static gboolean visible_work(gpointer data) {
     if (self->clip) {
         graphene_rect_t bounds;
         if (gtk_widget_compute_bounds(self->active->frame, GTK_WIDGET(view), &bounds) &&
+            bounds.size.height > 0 &&
             (bounds.origin.y >= rect.height || bounds.origin.y + bounds.size.height <= 0))
             media_pause(self->clip);
     }
@@ -1138,7 +1142,7 @@ static gboolean visible_work(gpointer data) {
             gtk_widget_set_size_request(r->scroll, width, -1);
             continue;
         }
-        if (r->done && r->style != PICTURE) continue;
+        if (r->done && r->style == CODE_BLOCK) continue;
         b = a;
         gtk_text_iter_forward_chars(&b, r->done ? 1 : r->end - r->start);
         if (gtk_text_iter_compare(&b, &top) < 0) continue;
@@ -1214,17 +1218,24 @@ static gboolean visible_work(gpointer data) {
             if (r->done && !r->load_button) continue;
             int length = r->done ? 1 : r->end - r->start;
             r->done = TRUE;
-            if (cached->image || cached->picture) {
-                g_autoptr(GdkPaintable) paint = cached->image
-                                                    ? fit(cached->image, width)
-                                                    : GDK_PAINTABLE(g_object_ref(cached->picture));
+            if (cached->picture) {
+                gboolean center = r->style == MATH && !r->columns && gtk_text_iter_starts_line(&a) &&
+                                  gtk_text_iter_ends_line(&b) &&
+                                  (cached->detail[0] == '\\' || cached->detail[1] == '$');
                 r->load_button = NULL;
                 // Insert first so adjacent marks remain on the correct side.
-                gtk_text_buffer_insert_paintable(buffer, &b, paint);
+                gtk_text_buffer_insert_paintable(buffer, &b, GDK_PAINTABLE(cached->picture));
                 gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
                 b = a;
                 gtk_text_iter_forward_chars(&b, length);
                 gtk_text_buffer_delete(buffer, &a, &b);
+                if (center) {
+                    if (!d->center)
+                        d->center = gtk_text_buffer_create_tag(buffer, NULL, "justification",
+                                                               GTK_JUSTIFY_CENTER, NULL);
+                    gtk_text_iter_forward_char(&b);
+                    gtk_text_buffer_apply_tag(buffer, d->center, &a, &b);
+                }
                 // Insertion invalidates all iters and may change the visible region.
                 schedule(self);
                 break;
@@ -1518,6 +1529,7 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     d->input = g_strdup(input);
     if (id == PROP_MARKDOWN) {
         d->web_images = rules_web_images();
+        d->scale = CLAMP(gtk_widget_get_scale_factor(GTK_WIDGET(self)), 1, 2);
         PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(self));
         d->font = pango_font_description_copy(pango_context_get_font_description(context));
         pango_font_description_set_family(d->font, READER_FONT);

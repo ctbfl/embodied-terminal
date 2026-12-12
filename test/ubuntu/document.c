@@ -208,7 +208,13 @@ static GtkWidget *wait_label(GtkWidget *widget, const char *text) {
     gint64 deadline = g_get_monotonic_time() + 8 * G_TIME_SPAN_SECOND;
     GtkWidget *label;
     while (!(label = labelled(widget, text))) {
-        if (g_get_monotonic_time() > deadline) g_error("Missing label %s", text);
+        if (g_get_monotonic_time() > deadline) {
+            GtkWidget *parent = gtk_widget_get_parent(widget);
+            g_error("Missing label %s on %s (%dx%d). Player error: %s", text,
+                    parent ? G_OBJECT_TYPE_NAME(parent) : "detached widget",
+                    gtk_widget_get_width(widget), gtk_widget_get_height(widget),
+                    gtk_widget_get_tooltip_text(widget));
+        }
         g_main_context_iteration(NULL, FALSE);
         g_usleep(1000);
     }
@@ -424,6 +430,31 @@ static void wide_table(void) {
     g_assert_nonnull(strstr(text, "12345"));
     g_assert_nonnull(strstr(text, "\nAfter the table"));
     g_assert_cmpint(pictures(buffer, NULL), ==, 1);
+    gtk_window_destroy(window);
+}
+
+static void display_math(void) {
+    g_autoptr(GtkTextView) view = render("markdown",
+        "Before\n\\[\n\\frac{a_1 + a_2}{2}\n\\]\nAfter\n$$x^2$$\nTail\n\n"
+        "Inline $x^2$ and `$$y$$`\n\n~~~tex\n\\[x\\]\n~~~\n");
+    GtkWindow *window = present(view);
+    wait_for_pictures(view, 3);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkTextIter a, b;
+    gtk_text_buffer_get_bounds(buffer, &a, &b);
+    g_autofree char *slice = gtk_text_buffer_get_slice(buffer, &a, &b, TRUE);
+    g_assert_true(g_str_has_prefix(slice, "Before\n\xef\xbf\xbc\nAfter\n\xef\xbf\xbc\nTail"));
+    g_assert_nonnull(strstr(slice, "Inline \xef\xbf\xbc and $$y$$"));
+    g_assert_nonnull(strstr(slice, "\\[x\\]"));
+    gtk_text_buffer_get_iter_at_line(buffer, &a, 1);
+    g_autoptr(GSList) tags = gtk_text_iter_get_tags(&a);
+    gboolean centered = FALSE;
+    for (GSList *it = tags; it; it = it->next) {
+        GtkJustification justify;
+        g_object_get(it->data, "justification", &justify, NULL);
+        centered |= justify == GTK_JUSTIFY_CENTER;
+    }
+    g_assert_true(centered);
     gtk_window_destroy(window);
 }
 
@@ -698,6 +729,7 @@ int main(void) {
     markdown_video();
     web_images();
     markdown_layout();
+    display_math();
     wide_table();
     image_cache();
     decoder();

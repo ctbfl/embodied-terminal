@@ -161,6 +161,7 @@ const char *file_language(const char *name) {
 }
 
 gboolean formula(const char *s) {
+    if (*s != '$' && *s != '\\') return FALSE;
     gsize n = strlen(s);
     if (n < 3 || n > 32768) return FALSE;
     gboolean brackets = g_str_has_prefix(s, "\\[") && g_str_has_suffix(s, "\\]");
