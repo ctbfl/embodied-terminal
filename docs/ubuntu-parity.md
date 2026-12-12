@@ -142,6 +142,17 @@ A GTK benchmark on Xvfb opened an 82,720-byte Markdown document with 32 Python c
 
 The native build also pipelines SFTP reads and writes, interrupts pending I/O on cancellation and releases a static file's channel after reading it. The application still needs physical Wayland and GPU measurements, including frame time and power use.
 
+### Markdown font measurements
+
+An isolated Xwayland session used an AMD integrated GPU and the GNOME 50 Flatpak runtime. A 701-byte Chinese and English article had three headings, a table, inline code and a fenced Python block. Each trial opened a new 750 × 480 GTK window and waited for it to settle before passing the article to the reader. Timing ended at the first GTK `after-paint` with text. This excludes clipboard handling, file reads, window creation and display scanout.
+
+| Reader | First open in two processes | Median of 22 repeat opens | 95th percentile of repeats |
+| --- | ---: | ---: | ---: |
+| System fallback | 60.98 / 41.00 ms | 10.51 ms | 22.09 ms |
+| Bundled Noto Sans SC | 38.72 / 56.14 ms | 12.75 ms | 23.07 ms |
+
+The four processes ran in the order old, new, new, old, with 12 trials each. Package builds ran concurrently. The first opens are individual observations. A separate software-rendered Xvfb run had outliers above 280 ms for both versions.
+
 ### Local PNG latency
 
 A separate hardware-accelerated run used Xwayland on an AMD integrated GPU, GNOME 50 Flatpak and Linux 6.17. Each trial selected the same local path in Bash, pressed Ctrl+Shift+C and closed the card after it appeared. Timing starts immediately before sending the shortcut and ends at the first GTK after-paint signal following insertion of the image. It excludes physical display scanout. The file was a 1913 × 1913 RGB PNG of 1,544,569 bytes.
