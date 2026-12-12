@@ -233,13 +233,17 @@ def exercise(out, fixture):
     xdo("mousemove", "--window", window, terminal["WIDTH"] - 100, 140)
     xdo("key", "ctrl+shift+c")
     wait(lambda: clipboard().strip() == str(fixture), "selected terminal path")
-    shown(fixture.name)
+    title = shown(fixture.name)
     panel = window_id(PREVIEW)
     first = geometry(panel)
     assert xdo("getwindowfocus") == window, "Preview took keyboard focus"
     assert first["X"] + first["WIDTH"] > terminal["X"] + terminal["WIDTH"], first
-    xdo("mousemove", "--window", panel, 60, 21, "mousedown", 1, "sleep", 0.1,
-        "mousemove_relative", "--", -220, 100, "sleep", 0.2, "mouseup", 1)
+    wait(lambda: bounds(title).width > 0, "preview title layout")
+    handle = bounds(title)
+    xdo("mousemove", "--window", panel, handle.x + handle.width // 2, handle.y + handle.height // 2,
+        "sleep", 0.1, "mousedown", 1, "sleep", 0.1, "mousemove_relative", "--", -220, 100,
+        "sleep", 0.2, "mouseup", 1)
+    wait(lambda: geometry(panel)["X"] != first["X"], "preview drag")
     moved = geometry(panel)
     assert abs(first["X"] - moved["X"] - 220) <= 2, (first, moved)
     assert abs(moved["Y"] - first["Y"] - 100) <= 2, (first, moved)
