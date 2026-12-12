@@ -46,6 +46,8 @@ struct Preview {
     const PdfModule *pdf;
     GObject *document;
     Playback *playback;
+    void (*clip_error)(gpointer owner, const char *message);
+    gpointer owner;
     Remote *remote;
     GBytes *bytes;
 };
@@ -58,4 +60,8 @@ void preview_media(Preview *v);
 void media_toggle(Preview *v);
 gboolean media_key(Preview *v, guint key, GdkModifierType mods);
 void media_stop(Preview *v);
+void media_pause(Preview *v);
+Preview *clip_open(GtkOverlay *frame, const char *source, const Session *session,
+                   void (*error)(gpointer, const char *), gpointer owner);
+void clip_close(Preview *v);
 GtkWidget *document_view(const char *kind, const char *text, const char *path, const Session *session);

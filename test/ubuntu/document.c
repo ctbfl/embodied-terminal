@@ -180,10 +180,45 @@ static void media_sources(void) {
 static void serve_image(SoupServer *server, SoupServerMessage *msg, const char *path,
                         GHashTable *query, gpointer data) {
     (*(int *)data)++;
+    if (g_str_has_suffix(path, ".mp4")) {
+        g_autofree char *bytes = NULL;
+        gsize length;
+        g_assert_true(g_file_get_contents("docs/media/rollout-017.mp4", &bytes, &length, NULL));
+        soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
+        soup_server_message_set_response(msg, "video/mp4", SOUP_MEMORY_COPY, bytes, length);
+        return;
+    }
     g_autoptr(GBytes) image = sample_jpeg(80, 40);
     soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
     soup_server_message_set_response(msg, "image/jpeg", SOUP_MEMORY_COPY,
                                      g_bytes_get_data(image, NULL), g_bytes_get_size(image));
+}
+
+static GtkWidget *labelled(GtkWidget *widget, const char *text) {
+    if (GTK_IS_LABEL(widget) && !strcmp(gtk_label_get_text(GTK_LABEL(widget)), text)) return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *label = labelled(child, text);
+        if (label) return label;
+    }
+    return NULL;
+}
+
+static GtkWidget *wait_label(GtkWidget *widget, const char *text) {
+    gint64 deadline = g_get_monotonic_time() + 8 * G_TIME_SPAN_SECOND;
+    GtkWidget *label;
+    while (!(label = labelled(widget, text))) {
+        if (g_get_monotonic_time() > deadline) g_error("Missing label %s", text);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    return label;
+}
+
+static GtkWidget *play_button(GtkWidget *frame) {
+    for (GtkWidget *w = gtk_widget_get_first_child(frame); w; w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_BUTTON(w) && gtk_button_get_icon_name(GTK_BUTTON(w))) return w;
+    g_error("Missing video play button");
 }
 
 static void web_images(void) {
@@ -198,6 +233,20 @@ static void web_images(void) {
     g_slist_free_full(urls, (GDestroyNotify)g_uri_unref);
     g_autofree char *md = g_strdup_printf("![a](%spic.jpg) <img src='%spic.jpg'>", url, url);
     g_assert_false(rules_web_images());
+    g_autofree char *video = g_strdup_printf("<video poster='%scover.jpg' src='%smovie.mp4'></video>\n\n"
+                                             "[ordinary](%sdownload?file=movie.mp4)\n\n"
+                                             "`<video src='%sexample.mp4'>`\n", url, url, url, url);
+    g_autoptr(GtkTextView) article = render("markdown", video);
+    GtkWindow *preview = present(article);
+    GtkWidget *frame = gtk_widget_get_parent(wait_label(GTK_WIDGET(article), "movie.mp4"));
+    wait_label(frame, "Load image");
+    g_assert_cmpint(requests, ==, 0);
+    g_signal_emit_by_name(play_button(frame), "clicked");
+    wait_label(frame, "0:01");
+    g_assert_cmpint(requests, >, 0);
+    gtk_window_destroy(preview);
+    g_clear_object(&article);
+    requests = 0;
     for (int automatic = 0; automatic <= 1; automatic++) {
         g_autoptr(GtkTextView) view = render("markdown", md);
         GtkWindow *window = present(view);
@@ -232,6 +281,50 @@ static void web_images(void) {
         }
         gtk_window_destroy(window);
     }
+}
+
+static void markdown_video(void) {
+    g_autofree char *doc = g_canonicalize_filename("docs/media/report.md", NULL);
+    g_autoptr(GtkWidget) widget = g_object_ref_sink(document_view(
+        "markdown",
+        "| **A** | B |\n|---|---|\n"
+        "| [![Poster](notes.png)](rollout-017.mp4) | <video poster='notes.png'><source src='skip.webm'>"
+        "<source src='missing%20clip.MP4?query'></video> |\n\n"
+        "<a href='third.mp4'><img src='notes.png' alt='play'></a>\n\n"
+        "![hidden](fourth.mp4)\n\n"
+        "`<video src='inline.mp4'>`\n\n~~~html\n<video src='code.mp4'></video>\n~~~\n",
+        doc, NULL));
+    GtkWindow *window = present(GTK_TEXT_VIEW(widget));
+    GtkWidget *first = gtk_widget_get_parent(wait_label(widget, "rollout-017.mp4"));
+    GtkWidget *second = gtk_widget_get_parent(wait_label(widget, "missing clip.MP4"));
+    wait_label(widget, "third.mp4");
+    GtkPicture *poster = GTK_PICTURE(gtk_widget_get_first_child(first));
+    GtkPicture *other = GTK_PICTURE(gtk_widget_get_first_child(second));
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (!gtk_picture_get_paintable(poster) || !gtk_picture_get_paintable(other) ||
+           !gtk_widget_get_width(second)) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    g_assert_true(gtk_picture_get_paintable(poster) == gtk_picture_get_paintable(other));
+    graphene_rect_t a, b;
+    g_assert_true(gtk_widget_compute_bounds(first, widget, &a));
+    g_assert_true(gtk_widget_compute_bounds(second, widget, &b));
+    g_assert_cmpfloat(a.size.width, >, 100);
+    g_assert_cmpfloat(a.origin.x + a.size.width, <=, b.origin.x);
+    g_assert_cmpfloat(b.origin.x + b.size.width, <=, gtk_widget_get_width(widget));
+    g_assert_null(labelled(widget, "0:00"));
+    g_assert_null(labelled(widget, "code.mp4"));
+    g_assert_null(labelled(widget, "inline.mp4"));
+    g_signal_emit_by_name(play_button(first), "clicked");
+    wait_label(first, "0:01");
+    g_signal_emit_by_name(play_button(second), "clicked");
+    wait_label(second, "Could not play · Click to retry");
+    g_assert_null(labelled(first, "0:01"));
+    g_signal_emit_by_name(play_button(first), "clicked");
+    wait_label(first, "0:00");
+    gtk_window_destroy(window);
 }
 
 static gboolean has_pixels(GdkPaintable *paintable) {
@@ -602,6 +695,7 @@ int main(void) {
     gtk_window_destroy(window);
     inline_images();
     media_sources();
+    markdown_video();
     web_images();
     markdown_layout();
     wide_table();

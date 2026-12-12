@@ -144,14 +144,15 @@ static void playback(Preview *v) {
         g_signal_connect(player, "source-setup", G_CALLBACK(setup), play);
         g_object_set(player, "uri", "appsrc://", NULL);
     } else {
-        g_autofree char *uri = g_filename_to_uri(v->path, NULL, NULL);
+        g_autofree char *uri = web_source(v->path) ? g_strdup(v->path)
+                                                   : g_filename_to_uri(v->path, NULL, NULL);
         g_object_set(player, "uri", uri, NULL);
     }
     preview_replace(v, view);
     play->pause = icon_button(v->controls, "media-playback-pause-symbolic", "Play or pause",
                               G_CALLBACK(toggle), play);
     play->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1, 0.01);
-    gtk_widget_set_size_request(play->slider, 160, -1);
+    gtk_widget_set_size_request(play->slider, v->clip_error ? 48 : 160, -1);
     gtk_widget_set_hexpand(play->slider, TRUE);
     gtk_box_append(GTK_BOX(v->controls), play->slider);
     play->clock = gtk_label_new("0:00");
@@ -168,12 +169,19 @@ static void playback(Preview *v) {
 
 static void shutdown_player(GTask *task, gpointer source, gpointer data, GCancellable *cancel) {
     Playback *play = data;
+    // GMainContext.invoke may run synchronously on a worker if its
+    // thread-default context is the idle GTK context. Keep the sink's
+    // final paintable update queued on the GTK thread even during close.
+    g_autoptr(GMainContext) context = g_main_context_new();
+    g_main_context_push_thread_default(context);
     gst_element_set_state(play->player, GST_STATE_NULL);
-    gst_object_unref(play->player);
+    g_main_context_pop_thread_default(context);
     g_task_return_boolean(task, TRUE);
 }
 static void stopped(GObject *obj, GAsyncResult *res, gpointer data) {
     Playback *play = data;
+    // gtk4paintablesink owns GTK objects bound to the creating thread.
+    gst_object_unref(play->player);
     preview_unref(play->preview);
     g_free(play);
 }
@@ -410,6 +418,10 @@ gboolean media_key(Preview *v, guint key, GdkModifierType mods) {
         return FALSE;
     return TRUE;
 }
+void media_pause(Preview *v) {
+    if (v->playback && v->playback->playing) toggle(v->playback);
+}
+
 void media_stop(Preview *v) {
     if (v->timer) g_source_remove(v->timer);
     if (v->adjust) g_source_remove(v->adjust);

@@ -12,6 +12,8 @@ typedef struct {
     GtkTextView parent;
     GCancellable *cancel;
     GTask *document;
+    Preview *clip;
+    struct Range *active;
     guint idle;
     gboolean markdown;
     GtkTextTag *body;
@@ -101,6 +103,10 @@ typedef struct Range {
     PangoTabArray *tabs;
     int table_width;
     GtkWidget *scroll, *load_button;
+    char *video;
+    GtkWidget *frame, *poster, *caption;
+    guint columns;
+    gboolean video_link;
     GtkTextMark *mark;
     gboolean done, ready, loading, manual;
     struct Range *cached;
@@ -135,7 +141,8 @@ typedef struct {
     guint64 pass;
     GHashTable *languages;
     gboolean web_images;
-    guint embedded_bytes;
+    guint embedded_bytes, video_tag;
+    char *video_link;
     char *directory;
     Session *session;
 } Document;
@@ -144,6 +151,7 @@ static void free_document(gpointer data) {
     Document *doc = data;
     g_weak_ref_clear(&doc->view);
     g_free(doc->input);
+    g_free(doc->video_link);
     g_clear_pointer(&doc->font, pango_font_description_free);
     g_clear_object(&doc->measure);
     g_clear_object(&doc->fonts);
@@ -160,6 +168,7 @@ static void free_document(gpointer data) {
     for (guint i = 0; i < doc->ranges->len; i++) {
         Range *r = &g_array_index(doc->ranges, Range, i);
         g_free(r->detail);
+        g_free(r->video);
         g_clear_object(&r->image);
         g_clear_object(&r->picture);
         if (r->tabs) pango_tab_array_free(r->tabs);
@@ -179,7 +188,7 @@ static void newline(Document *d) {
 
 static int begin(Document *d, Style style, const MD_ATTRIBUTE *detail) {
     if (d->depth == G_N_ELEMENTS(d->stack) || d->ranges->len >= 32768) return 1;
-    Range r = {.style = style, .start = d->chars};
+    Range r = {.style = style, .start = d->chars, .columns = d->columns};
     if (detail && detail->size) {
         if (detail->size <= 4096)
             r.detail = g_strndup(detail->text, detail->size);
@@ -328,6 +337,8 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
     Document *d = data;
     d->bracket = NULL;
     if (g_cancellable_is_cancelled(d->cancel)) return 1;
+    d->video_tag = 0;
+    g_clear_pointer(&d->video_link, g_free);
     switch (type) {
     case MD_BLOCK_H:
         return begin(d, HEADING, NULL);
@@ -417,7 +428,17 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
         if (d->text->len - d->cell_start > 32768) return 1;
         char *value = d->text->str + d->cell_start;
         g_strdelimit(value, "\t\n\r", ' ');
-        d->row_widths[d->column++] = measure_cell(d, value);
+        int width = measure_cell(d, value);
+        int first = d->chars - g_utf8_strlen(value, -1);
+        for (guint i = d->ranges->len; i > d->row_ranges; i--) {
+            Range *r = &g_array_index(d->ranges, Range, i - 1);
+            if (r->start < first) break;
+            if (r->style == PICTURE) {
+                width = MAX(width, MIN(240, 640 / d->columns - 32));
+                break;
+            }
+        }
+        d->row_widths[d->column++] = width;
         break;
     }
     case MD_BLOCK_TABLE: {
@@ -485,6 +506,27 @@ static int enter_span(MD_SPANTYPE type, void *detail, void *data) {
     return 0;
 }
 
+// Only the decoded path decides whether a source is a video. Never
+// probe an extensionless URL or infer the type from its query string.
+static gboolean is_mp4(const char *source) {
+    if (!source || !g_ascii_strncasecmp(source, "data:", 5)) return FALSE;
+    g_autofree char *web_path = NULL;
+    if (web_source(source)) {
+        g_autoptr(GUri) uri = g_uri_parse(source, G_URI_FLAGS_NONE, NULL);
+        if (!uri) return FALSE;
+        web_path = g_strdup(g_uri_get_path(uri));
+        source = web_path;
+    }
+    gsize n = strlen(source);
+    return n >= 4 && !g_ascii_strcasecmp(source + n - 4, ".mp4");
+}
+
+static char *video_source(Document *d, const char *src) {
+    if (!src || !g_ascii_strncasecmp(src, "data:", 5)) return NULL;
+    g_autofree char *source = media_source(src, d->directory, d->session != NULL);
+    return is_mp4(source) ? g_steal_pointer(&source) : NULL;
+}
+
 static int leave_span(MD_SPANTYPE type, void *detail, void *data) {
     Document *d = data;
     d->bracket = NULL;
@@ -501,9 +543,28 @@ static int leave_span(MD_SPANTYPE type, void *detail, void *data) {
     case MD_SPAN_STRONG:
     case MD_SPAN_DEL:
     case MD_SPAN_CODE:
-    case MD_SPAN_A:
         end(d);
         break;
+    case MD_SPAN_A: {
+        Range *link = end(d);
+        g_autofree char *video = video_source(d, link->detail);
+        if (!video || link->start == link->end) break;
+        guint next = d->stack[d->depth] + 1;
+        if (next == d->ranges->len) {
+            link->style = PICTURE;
+            link->video = g_steal_pointer(&video);
+            link->video_link = TRUE;
+            g_clear_pointer(&link->detail, g_free);
+        } else if (next + 1 == d->ranges->len) {
+            Range *poster = &g_array_index(d->ranges, Range, next);
+            if (poster->style == PICTURE && !poster->video && poster->start == link->start &&
+                poster->end == link->end) {
+                poster->video = g_steal_pointer(&video);
+                g_clear_pointer(&link->detail, g_free);
+            }
+        }
+        break;
+    }
     case MD_SPAN_LATEXMATH:
     case MD_SPAN_LATEXMATH_DISPLAY: {
         gboolean display = type == MD_SPAN_LATEXMATH_DISPLAY;
@@ -547,6 +608,12 @@ static char *attribute(const char *tag, gsize size, const char *name) {
     return NULL;
 }
 
+static gboolean tag_is(const char *s, gsize size, const char *tag) {
+    gsize len = strlen(tag);
+    return size > len && !g_ascii_strncasecmp(s, tag, len) &&
+           (g_ascii_isspace(s[len]) || s[len] == '/' || s[len] == '>');
+}
+
 static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
     Document *d = data;
     if (g_cancellable_is_cancelled(d->cancel)) return 1;
@@ -554,15 +621,50 @@ static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
         append(d, s, size);
         return 0;
     }
-    if (type == MD_TEXT_HTML && size > 5 && size <= 8192 && !g_ascii_strncasecmp(s, "<img", 4) &&
-        g_ascii_isspace(s[4])) {
-        g_autofree char *src = attribute(s, size, "src");
-        if (src) {
-            g_autofree char *alt = attribute(s, size, "alt");
+    if (type == MD_TEXT_HTML && size <= 8192) {
+        if (tag_is(s, size, "<video")) {
+            g_autofree char *src = attribute(s, size, "src");
             if (begin(d, PICTURE, NULL)) return 1;
-            append(d, alt ? alt : "▧", -1);
-            end(d)->detail = g_steal_pointer(&src);
+            append(d, "Video", -1);
+            Range *r = end(d);
+            r->video = video_source(d, src);
+            r->detail = attribute(s, size, "poster");
+            d->video_tag = s[size - 2] == '/' ? 0 : d->ranges->len;
             return 0;
+        }
+        if (tag_is(s, size, "</video")) {
+            d->video_tag = 0;
+            return 0;
+        }
+        if (d->video_tag && tag_is(s, size, "<source")) {
+            Range *r = &g_array_index(d->ranges, Range, d->video_tag - 1);
+            if (!r->video) {
+                g_autofree char *src = attribute(s, size, "src");
+                r->video = video_source(d, src);
+            }
+            return 0;
+        }
+        if (tag_is(s, size, "<a")) {
+            g_clear_pointer(&d->video_link, g_free);
+            g_autofree char *href = attribute(s, size, "href");
+            d->video_link = video_source(d, href);
+            if (d->video_link) return 0;
+        }
+        if (tag_is(s, size, "</a") && d->video_link) {
+            g_clear_pointer(&d->video_link, g_free);
+            return 0;
+        }
+        if (tag_is(s, size, "<img")) {
+            g_autofree char *src = attribute(s, size, "src");
+            if (src) {
+                g_autofree char *alt = attribute(s, size, "alt");
+                if (begin(d, PICTURE, NULL)) return 1;
+                append(d, alt ? alt : "▧", -1);
+                Range *r = end(d);
+                r->detail = g_steal_pointer(&src);
+                r->video = g_strdup(d->video_link);
+                return 0;
+            }
         }
     }
     // MD4C reports escaped punctuation as a separate character from the
@@ -606,12 +708,20 @@ static void index_resources(Document *d) {
     for (guint i = 0; i < d->ranges->len; i++) {
         Range *r = &g_array_index(d->ranges, Range, i);
         if (r->style != PICTURE && r->style != MATH) continue;
+        if (r->style == PICTURE && ++images > 256) {
+            g_clear_pointer(&r->video, g_free);
+            g_clear_pointer(&r->detail, g_free);
+            continue;
+        }
         if (!r->detail) continue;
         if (r->style == PICTURE) {
             g_autofree char *raw = g_steal_pointer(&r->detail);
-            if (++images > 256) continue;
             r->detail = media_source(raw, d->directory, d->session != NULL);
             if (!r->detail) continue;
+            if (is_mp4(r->detail)) {
+                if (!r->video) r->video = g_steal_pointer(&r->detail);
+                continue;
+            }
         }
         r->cached = g_hash_table_lookup(resources, r->detail);
         if (r->cached) {
@@ -670,17 +780,24 @@ static void parse(GTask *task, gpointer source, gpointer data, GCancellable *can
         g_task_return_boolean(task, TRUE);
 }
 
+static void play_video(EmbodiedDocument *self, Range *r);
+
 // Only explicit HTTP(S) links in expanded previews invoke a desktop action.
 static void open_link(GtkGestureClick *gesture, int n, double x, double y, GtkTextView *view) {
     if (n != 1 || gtk_text_buffer_get_has_selection(gtk_text_view_get_buffer(view))) return;
     GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(view));
-    if (!GTK_IS_WINDOW(root) || !gtk_window_get_transient_for(GTK_WINDOW(root))) return;
     int bx, by;
     GtkTextIter iter;
     gtk_text_view_window_to_buffer_coords(view, GTK_TEXT_WINDOW_WIDGET, x, y, &bx, &by);
     if (!gtk_text_view_get_iter_at_location(view, &iter, bx, by)) return;
     g_autoptr(GSList) tags = gtk_text_iter_get_tags(&iter);
     for (GSList *item = tags; item; item = item->next) {
+        Range *video = g_object_get_data(item->data, "video");
+        if (video) {
+            play_video((EmbodiedDocument *)view, video);
+            return;
+        }
+        if (!GTK_IS_WINDOW(root) || !gtk_window_get_transient_for(GTK_WINDOW(root))) continue;
         const char *uri = g_object_get_data(item->data, "href");
         if (!uri) continue;
         g_autoptr(GtkUriLauncher) launcher = gtk_uri_launcher_new(uri);
@@ -793,6 +910,7 @@ static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
     } else if (texture && reserve_picture(d, pixel_count(texture))) {
         if (!r->picture) r->picture = g_object_new(inline_picture_get_type(), NULL);
         r->picture->texture = g_steal_pointer(&texture);
+        fit_picture(r->picture, 1200);
         g_queue_push_tail(&d->resident, r);
         gdk_paintable_invalidate_contents(GDK_PAINTABLE(r->picture));
     }
@@ -904,6 +1022,72 @@ static void insert_widget(GtkTextView *view, Range *r, GtkTextIter *end, GtkWidg
     r->done = TRUE;
 }
 
+static void stop_video(EmbodiedDocument *self) {
+    if (self->clip) clip_close(g_steal_pointer(&self->clip));
+    self->active = NULL;
+}
+
+static void video_failed(gpointer data, const char *message) {
+    EmbodiedDocument *self = data;
+    Range *r = self->active;
+    gtk_label_set_text(GTK_LABEL(r->caption), "Could not play · Click to retry");
+    gtk_widget_set_tooltip_text(r->frame, message);
+    stop_video(self);
+}
+
+static void play_video(EmbodiedDocument *self, Range *r) {
+    stop_video(self);
+    self->active = r;
+    if (!r->frame) {
+        r->video_link = FALSE;
+        schedule(self);
+        return;
+    }
+    Document *d = g_task_get_task_data(self->document);
+    self->clip = clip_open(GTK_OVERLAY(r->frame), r->video, d->session, video_failed, self);
+}
+
+static void play_clicked(GtkButton *button, EmbodiedDocument *self) {
+    play_video(self, g_object_get_data(G_OBJECT(button), "video"));
+}
+
+static void video_frame(EmbodiedDocument *self, Range *r, GtkTextIter *end, int width) {
+    if (!r->frame) {
+        r->frame = gtk_overlay_new();
+        gtk_widget_add_css_class(r->frame, "osd");
+        gtk_widget_add_css_class(r->frame, "card");
+        gtk_widget_set_overflow(r->frame, GTK_OVERFLOW_HIDDEN);
+        GtkOverlay *frame = GTK_OVERLAY(r->frame);
+        r->poster = gtk_picture_new();
+        gtk_picture_set_content_fit(GTK_PICTURE(r->poster), GTK_CONTENT_FIT_CONTAIN);
+        gtk_overlay_add_overlay(frame, r->poster);
+        g_autofree char *name = g_path_get_basename(r->video);
+        if (web_source(r->video)) name[strcspn(name, "?")] = 0;
+        r->caption = gtk_label_new(name);
+        gtk_label_set_ellipsize(GTK_LABEL(r->caption), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_widget_set_halign(r->caption, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(r->caption, GTK_ALIGN_END);
+        gtk_widget_add_css_class(r->caption, "osd");
+        gtk_widget_add_css_class(r->caption, "caption");
+        gtk_widget_set_margin_bottom(r->caption, 6);
+        gtk_overlay_add_overlay(frame, r->caption);
+        GtkWidget *button = gtk_button_new_from_icon_name("media-playback-start-symbolic");
+        g_autofree char *title = g_strconcat("Play ", name, NULL);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+        gtk_widget_add_css_class(button, "osd");
+        gtk_widget_add_css_class(button, "circular");
+        gtk_widget_set_halign(button, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+        g_object_set_data(G_OBJECT(button), "video", r);
+        g_signal_connect_object(button, "clicked", G_CALLBACK(play_clicked), self, 0);
+        gtk_overlay_add_overlay(frame, button);
+        insert_widget(GTK_TEXT_VIEW(self), r, end, r->frame);
+        if (r == self->active) play_video(self, r);
+    }
+    width = r->columns ? CLAMP(width / (int)r->columns - 32, 80, 240) : MIN(width, 800);
+    gtk_widget_set_size_request(r->frame, width, width * 9 / 16);
+}
+
 static gboolean visible_work(gpointer data) {
     EmbodiedDocument *self = data;
     self->idle = 0;
@@ -916,6 +1100,12 @@ static gboolean visible_work(gpointer data) {
     int width = rect.width - gtk_text_view_get_left_margin(view) -
                 gtk_text_view_get_right_margin(view) - 4;
     if (width < 12 || rect.height < 2) return G_SOURCE_REMOVE;
+    if (self->clip) {
+        graphene_rect_t bounds;
+        if (gtk_widget_compute_bounds(self->active->frame, GTK_WIDGET(view), &bounds) &&
+            (bounds.origin.y >= rect.height || bounds.origin.y + bounds.size.height <= 0))
+            media_pause(self->clip);
+    }
     GtkTextIter top, bottom;
     gtk_text_view_get_line_at_y(view, &top, MAX(0, rect.y - 128), NULL);
     gtk_text_view_get_line_at_y(view, &bottom, rect.y + rect.height + 128, NULL);
@@ -969,17 +1159,33 @@ static gboolean visible_work(gpointer data) {
             r->done = highlighted = TRUE;
             continue;
         }
+        if (r->video_link) continue;
+        if (r->video) {
+            gboolean created = !r->frame;
+            video_frame(self, r, &b, width);
+            if (created) {
+                schedule(self);
+                break;
+            }
+            if (!r->cached) continue;
+        }
         Range *cached = r->cached;
         if (cached->manual) {
             if (r->load_button && !gtk_widget_get_sensitive(r->load_button)) {
                 gtk_button_set_label(GTK_BUTTON(r->load_button), "Retry image");
                 gtk_widget_set_sensitive(r->load_button, TRUE);
             }
-            if (!r->done) {
+            if (!r->load_button && (!r->done || r->frame)) {
                 GtkWidget *button = r->load_button = gtk_button_new_with_label("Load image");
                 gtk_widget_set_tooltip_text(button, cached->detail);
                 g_object_set_data(G_OBJECT(button), "resource", cached);
                 g_signal_connect_object(button, "clicked", G_CALLBACK(load_image), self, 0);
+                if (r->frame) {
+                    gtk_widget_set_halign(button, GTK_ALIGN_END);
+                    gtk_widget_set_valign(button, GTK_ALIGN_START);
+                    gtk_overlay_add_overlay(GTK_OVERLAY(r->frame), button);
+                    continue;
+                }
                 insert_widget(view, r, &b, button);
                 schedule(self);
                 break;
@@ -995,6 +1201,15 @@ static gboolean visible_work(gpointer data) {
             ++d->pending;
             g_task_run_in_thread(task, decode);
         } else {
+            if (r->frame) {
+                if (r->load_button) {
+                    gtk_overlay_remove_overlay(GTK_OVERLAY(r->frame), r->load_button);
+                    r->load_button = NULL;
+                }
+                if (cached->picture)
+                    gtk_picture_set_paintable(GTK_PICTURE(r->poster), GDK_PAINTABLE(cached->picture));
+                continue;
+            }
             if (cached->picture) fit_picture(cached->picture, width);
             if (r->done && !r->load_button) continue;
             int length = r->done ? 1 : r->end - r->start;
@@ -1032,6 +1247,7 @@ static void size_allocate(GtkWidget *widget, int width, int height, int baseline
         g_object_set(self->body, "scale", compact ? .875 : 1., NULL);
     }
     GTK_WIDGET_CLASS(embodied_document_parent_class)->size_allocate(widget, width, height, baseline);
+    schedule(self);
 }
 
 static void mapped(GtkWidget *widget) {
@@ -1204,10 +1420,16 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         case MATH:
         case PICTURE:
         case CODE_BLOCK:
-            if (r->cached || (r->style == CODE_BLOCK && r->detail && r->end - r->start <= 32768)) {
+            if (r->cached || r->video || (r->style == CODE_BLOCK && r->detail && r->end - r->start <= 32768)) {
                 if (!d->deferred) d->deferred = g_ptr_array_new();
                 r->mark = gtk_text_buffer_create_mark(buffer, NULL, &a, FALSE);
                 g_ptr_array_add(d->deferred, r);
+            }
+            if (r->video_link && r->video) {
+                tag = gtk_text_buffer_create_tag(buffer, NULL, "underline", PANGO_UNDERLINE_SINGLE,
+                                                 "foreground", d->dark ? "#8ac4ff" : "#175398", NULL);
+                g_object_set_data(G_OBJECT(tag), "video", r);
+                break;
             }
             if (r->style == CODE_BLOCK) {
                 if (r->start == r->end) continue;
@@ -1271,6 +1493,7 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     EmbodiedDocument *self = (EmbodiedDocument *)object;
     const char *input = g_value_get_string(value);
     if (!input) return;
+    stop_video(self);
     if (self->cancel) g_cancellable_cancel(self->cancel);
     g_clear_handle_id(&self->idle, g_source_remove);
     g_clear_object(&self->document);
@@ -1330,6 +1553,7 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
 
 static void dispose(GObject *object) {
     EmbodiedDocument *self = (EmbodiedDocument *)object;
+    stop_video(self);
     if (self->cancel) g_cancellable_cancel(self->cancel);
     g_clear_handle_id(&self->idle, g_source_remove);
     g_clear_object(&self->document);

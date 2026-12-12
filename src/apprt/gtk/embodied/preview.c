@@ -19,7 +19,7 @@ static void destroy(gpointer data) {
     g_free(v->name);
     g_free(v->path);
     g_free(v->pwd);
-    pane_unref(v->pane);
+    if (v->pane) pane_unref(v->pane);
 }
 void preview_unref(gpointer data) {
     g_atomic_rc_box_release_full(data, destroy);
@@ -59,6 +59,10 @@ void preview_replace(Preview *v, GtkWidget *child) {
 }
 void preview_error(Preview *v, const char *message) {
     if (v->closed) return;
+    if (v->clip_error) {
+        v->clip_error(v->owner, message);
+        return;
+    }
     GtkWidget *label = gtk_label_new(message);
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
@@ -490,8 +494,14 @@ static GtkWidget *code_view(Preview *v, const char *text) {
 
 static gboolean load(Preview *v, GError **error) {
     if (v->kind == FORMULA) return TRUE;
+    if (v->clip_error && web_source(v->input)) {
+        v->path = g_strdup(v->input);
+        return TRUE;
+    }
     gboolean relative = *v->input != '/' && !g_str_has_prefix(v->input, "~/");
-    if (!v->local && !session_resolve(&v->session, relative && !v->pwd, v->stop, error)) return FALSE;
+    if (!v->local && !v->clip_error &&
+        !session_resolve(&v->session, relative && !v->pwd, v->stop, error))
+        return FALSE;
     gboolean stream = v->kind == AUDIO || v->kind == VIDEO;
     gboolean text = v->kind == TEXT || v->kind == MARKDOWN || v->kind == CODE;
     gsize limit = text ? (v->kind == MARKDOWN ? 4 : 1) * 1024 * 1024 : MEDIA_LIMIT;
@@ -574,6 +584,13 @@ static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
     g_autoptr(GError) err = NULL;
     gboolean ok = g_task_propagate_boolean(G_TASK(res), &err);
     if (v->closed) goto end;
+    if (v->clip_error) {
+        if (ok)
+            preview_media(v);
+        else
+            preview_error(v, err->message);
+        goto end;
+    }
     if (!pane_root(v->pane) || (!v->explicit_link && (!pane_focused(v->pane) || !ok))) {
         preview_close(v->pane);
         goto end;
@@ -615,6 +632,12 @@ static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
 end:
     preview_unref(v);
 }
+static void start_load(Preview *v) {
+    g_autoptr(GTask) task = g_task_new(NULL, v->stop, loaded, preview_ref(v));
+    g_task_set_task_data(task, v, NULL);
+    g_task_run_in_thread(task, worker);
+}
+
 void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean explicit_link) {
     if (kind == HIDDEN || p->closed || !pane_root(p) || !gtk_widget_get_mapped(p->render)) return;
     for (GList *it = panes; it; it = it->next)
@@ -631,7 +654,39 @@ void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean
     g_object_get(p->surface, "pwd", &v->pwd, NULL);
     anchor_panels(v);
     if (explicit_link) build(v);
-    g_autoptr(GTask) task = g_task_new(NULL, v->stop, loaded, preview_ref(v));
-    g_task_set_task_data(task, v, NULL);
-    g_task_run_in_thread(task, worker);
+    start_load(v);
+}
+
+// Inline clips share the normal preview worker, SFTP stream and player.
+// Only a user click creates this overlay and starts opening the source.
+Preview *clip_open(GtkOverlay *frame, const char *source, const Session *session,
+                   void (*error)(gpointer, const char *), gpointer owner) {
+    Preview *v = g_atomic_rc_box_new0(Preview);
+    v->kind = VIDEO;
+    v->input = g_strdup(source);
+    v->stop = g_cancellable_new();
+    v->clip_error = error;
+    v->owner = owner;
+    if (session && !web_source(source)) v->session = session_copy(session);
+    v->card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(v->card, "osd");
+    v->content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    v->controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_append(GTK_BOX(v->card), v->content);
+    gtk_box_append(GTK_BOX(v->card), v->controls);
+    GtkWidget *spinner = gtk_spinner_new();
+    gtk_spinner_start(GTK_SPINNER(spinner));
+    preview_replace(v, spinner);
+    gtk_overlay_add_overlay(frame, v->card);
+    gtk_overlay_set_clip_overlay(frame, v->card, TRUE);
+    start_load(v);
+    return v;
+}
+
+void clip_close(Preview *v) {
+    v->closed = TRUE;
+    g_cancellable_cancel(v->stop);
+    media_stop(v);
+    gtk_overlay_remove_overlay(GTK_OVERLAY(gtk_widget_get_parent(v->card)), v->card);
+    preview_unref(v);
 }
