@@ -1,5 +1,8 @@
 #include "preview.h"
 #include <sys/stat.h>
+#ifdef EMBODIED_X11
+#include <gdk/x11/gdkx.h>
+#endif
 
 Preview *preview_ref(Preview *v) {
     return g_atomic_rc_box_acquire(v);
@@ -24,18 +27,25 @@ void preview_unref(gpointer data) {
 gboolean preview_expanded(Pane *p) {
     return p->preview && p->preview->window;
 }
+static void dismiss_popup(Preview *v) {
+    GtkWidget *popup = g_steal_pointer(&v->popup);
+    if (!popup) return;
+    if (GTK_IS_WINDOW(popup)) {
+        gtk_window_set_child(GTK_WINDOW(popup), NULL);
+        gtk_window_destroy(GTK_WINDOW(popup));
+    } else {
+        gtk_popover_set_child(GTK_POPOVER(popup), NULL);
+        gtk_widget_unparent(popup);
+    }
+}
 void preview_close(Pane *p) {
     Preview *v = g_steal_pointer(&p->preview);
     if (!v) return;
     v->closed = TRUE;
     g_cancellable_cancel(v->stop);
     media_stop(v);
-    if (v->window)
-        gtk_window_destroy(v->window);
-    else if (v->card) {
-        GtkWidget *parent = gtk_widget_get_parent(v->card);
-        if (GTK_IS_OVERLAY(parent)) gtk_overlay_remove_overlay(GTK_OVERLAY(parent), v->card);
-    }
+    if (v->window) gtk_window_destroy(v->window);
+    dismiss_popup(v);
     g_clear_object(&v->card);
     preview_unref(v);
 }
@@ -79,37 +89,131 @@ static void buttons(Preview *v) {
             gtk_source_view_set_show_line_numbers(GTK_SOURCE_VIEW(source), expanded);
     }
 }
-static void compact(Preview *v) {
-    GtkOverlay *overlay = pane_overlay(v->pane);
-    int width = gtk_widget_get_width(GTK_WIDGET(overlay)),
-        height = gtk_widget_get_height(GTK_WIDGET(overlay));
-    int w = MIN(430, width), h = MIN(295, height);
-    double x = v->explicit_link ? v->pane->x : width - w - 20, y = v->explicit_link ? v->pane->y : 10;
-    if (!v->explicit_link) {
-        GtkNative *native = gtk_widget_get_native(GTK_WIDGET(overlay));
-        GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(GTK_WIDGET(overlay)));
-        GdkDevice *device = seat ? gdk_seat_get_pointer(seat) : NULL;
-        double px, py;
-        if (native && device &&
-            gdk_surface_get_device_position(gtk_native_get_surface(native), device, &px, &py, NULL)) {
-            graphene_point_t pt = GRAPHENE_POINT_INIT(px, py), local;
-            if (gtk_widget_compute_point(GTK_WIDGET(native), GTK_WIDGET(overlay), &pt, &local)) {
-                x = local.x;
-                y = local.y;
+enum { COMPACT_WIDTH = 420, COMPACT_HEIGHT = 260, GAP = 16 };
+
+#ifdef EMBODIED_X11
+// Override-redirect keeps a borderless, non-activating panel at the
+// requested screen position even under a tiling window manager.
+static void position_x11(Preview *v) {
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(v->popup));
+    int scale = gdk_surface_get_scale_factor(surface);
+    XMoveWindow(GDK_SURFACE_XDISPLAY(surface), GDK_SURFACE_XID(surface), v->popup_x * scale,
+                v->popup_y * scale);
+}
+
+static void compact_x11(Preview *v, GdkDisplay *display) {
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    v->popup = GTK_WIDGET(window);
+    gtk_window_set_title(window, "Embodied Terminal Preview");
+    gtk_widget_add_css_class(v->popup, "floating-preview");
+    gtk_window_set_transient_for(window, pane_root(v->pane));
+    gtk_window_set_decorated(window, FALSE);
+    gtk_window_set_resizable(window, FALSE);
+    gtk_widget_set_focusable(v->popup, FALSE);
+    gtk_widget_set_can_focus(v->popup, FALSE);
+    gtk_window_set_default_size(window, COMPACT_WIDTH, COMPACT_HEIGHT);
+    gtk_window_set_child(window, v->card);
+    gtk_widget_realize(v->popup);
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+    Display *dpy = gdk_x11_display_get_xdisplay(display);
+    XSetWindowAttributes attrs = {.override_redirect = True};
+    XChangeWindowAttributes(dpy, GDK_SURFACE_XID(surface), CWOverrideRedirect, &attrs);
+
+    if (!v->changing) {
+        Window root, child;
+        int x, y, wx, wy;
+        unsigned mask;
+        XQueryPointer(dpy, DefaultRootWindow(dpy), &root, &child, &x, &y, &wx, &wy, &mask);
+        int scale = gdk_surface_get_scale_factor(surface);
+        x /= scale;
+        y /= scale;
+        GdkRectangle area = {0, 0, DisplayWidth(dpy, DefaultScreen(dpy)) / scale,
+                             DisplayHeight(dpy, DefaultScreen(dpy)) / scale};
+        GListModel *monitors = gdk_display_get_monitors(display);
+        for (guint i = 0; i < g_list_model_get_n_items(monitors); ++i) {
+            g_autoptr(GdkMonitor) monitor = g_list_model_get_item(monitors, i);
+            GdkRectangle bounds;
+            gdk_monitor_get_geometry(monitor, &bounds);
+            if (gdk_rectangle_contains_point(&bounds, x, y)) {
+                gdk_x11_monitor_get_workarea(monitor, &area);
+                break;
             }
         }
+        int right = area.x + area.width - COMPACT_WIDTH - 10;
+        int bottom = area.y + area.height - COMPACT_HEIGHT - 10;
+        v->popup_x = MAX(area.x + 10, x + GAP <= right ? x + GAP : x - GAP - COMPACT_WIDTH);
+        v->popup_y = MAX(area.y + 10, y + GAP <= bottom ? y + GAP : y - GAP - COMPACT_HEIGHT);
     }
-    gtk_widget_set_halign(v->card, GTK_ALIGN_START);
-    gtk_widget_set_valign(v->card, GTK_ALIGN_START);
-    gtk_widget_set_size_request(v->card, w, h);
-    gtk_widget_set_margin_start(v->card, CLAMP((int)x + 10, 0, width - w));
-    gtk_widget_set_margin_top(v->card, CLAMP((int)y + 12, 0, height - h));
-    gtk_overlay_add_overlay(overlay, v->card);
+    position_x11(v);
+    gtk_widget_set_visible(v->popup, TRUE);
+}
+#endif
+
+static void compact(Preview *v) {
+    GtkWidget *parent = v->pane->render;
+    GdkDisplay *display = gtk_widget_get_display(parent);
+    gtk_widget_set_cursor_from_name(v->handle, "move");
+#ifdef EMBODIED_X11
+    if (GDK_IS_X11_DISPLAY(display)) {
+        compact_x11(v, display);
+        return;
+    }
+#endif
+    // Wayland positions native popups relative to the parent surface.
+    // The compositor can flip or slide them across the terminal's edges.
+    v->popup = gtk_popover_new();
+    GtkPopover *popup = GTK_POPOVER(v->popup);
+    gtk_popover_set_autohide(popup, FALSE);
+    gtk_popover_set_has_arrow(popup, FALSE);
+    gtk_widget_set_can_focus(v->popup, FALSE);
+    gtk_widget_set_parent(v->popup, parent);
+    gtk_widget_set_halign(v->popup, GTK_ALIGN_START);
+    gtk_widget_set_size_request(v->popup, COMPACT_WIDTH, COMPACT_HEIGHT);
+    gtk_popover_set_child(popup, v->card);
+    if (!v->changing) {
+        GtkNative *native = gtk_widget_get_native(parent);
+        GdkSeat *seat = gdk_display_get_default_seat(display);
+        GdkDevice *device = seat ? gdk_seat_get_pointer(seat) : NULL;
+        double x, y;
+        graphene_point_t point = GRAPHENE_POINT_INIT(v->pane->x, v->pane->y);
+        if (!v->explicit_link) {
+            point =
+                GRAPHENE_POINT_INIT(gtk_widget_get_width(parent) / 2, gtk_widget_get_height(parent) / 2);
+            if (device &&
+                gdk_surface_get_device_position(gtk_native_get_surface(native), device, &x, &y, NULL)) {
+                graphene_point_t src = GRAPHENE_POINT_INIT(x, y), local;
+                if (gtk_widget_compute_point(GTK_WIDGET(native), parent, &src, &local)) point = local;
+            }
+        }
+        v->popup_anchor = (GdkRectangle){point.x, point.y, 1, 1};
+        v->popup_x = v->popup_y = GAP;
+    }
+    gtk_popover_set_pointing_to(popup, &v->popup_anchor);
+    gtk_popover_set_offset(popup, v->popup_x, v->popup_y);
+    gtk_popover_popup(popup);
+}
+
+static void drag_panel(GtkGestureDrag *drag, double dx, double dy, Preview *v) {
+    // GDK synthesizes untimed motion after a popup moves. Replaying that
+    // delta moves it again even when the pointer is already stationary.
+    if (!v->popup ||
+        gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(drag)) == GDK_CURRENT_TIME)
+        return;
+    v->popup_x += (int)dx;
+    v->popup_y += (int)dy;
+#ifdef EMBODIED_X11
+    if (GTK_IS_WINDOW(v->popup)) {
+        position_x11(v);
+        return;
+    }
+#endif
+    GtkPopover *popup = GTK_POPOVER(v->popup);
+    gtk_popover_set_offset(popup, v->popup_x, v->popup_y);
+    gtk_popover_present(popup);
 }
 
 static gboolean move(gpointer data) {
     Preview *v = data;
-    v->changing = FALSE;
     if (v->closed || !pane_root(v->pane)) return G_SOURCE_REMOVE;
     if (v->window) {
         gtk_window_set_child(v->window, NULL);
@@ -122,11 +226,8 @@ static gboolean move(gpointer data) {
         gtk_window_set_default_size(v->window, 940, 700);
         gtk_window_set_transient_for(v->window, pane_root(v->pane));
         gtk_window_set_destroy_with_parent(v->window, TRUE);
-        gtk_overlay_remove_overlay(pane_overlay(v->pane), v->card);
-        gtk_widget_set_halign(v->card, GTK_ALIGN_FILL);
-        gtk_widget_set_valign(v->card, GTK_ALIGN_FILL);
-        margins(v->card, 0, 0);
-        gtk_widget_set_size_request(v->card, -1, -1);
+        dismiss_popup(v);
+        gtk_widget_set_cursor(v->handle, NULL);
         gtk_window_set_child(v->window, v->card);
         g_signal_connect(v->window, "close-request", G_CALLBACK(close_window), v);
         GtkEventController *keys = gtk_event_controller_key_new();
@@ -135,6 +236,7 @@ static gboolean move(gpointer data) {
         gtk_widget_add_controller(GTK_WIDGET(v->window), keys);
         gtk_window_present(v->window);
     }
+    v->changing = FALSE;
     buttons(v);
     if (v->loaded) media_toggle(v);
     return G_SOURCE_REMOVE;
@@ -245,12 +347,17 @@ static void build(Preview *v) {
     gtk_label_set_max_width_chars(GTK_LABEL(title), 36);
     gtk_widget_set_tooltip_text(title, v->input);
     gtk_widget_add_css_class(title, "heading");
-    gtk_box_append(GTK_BOX(header), title);
+    v->handle = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_append(GTK_BOX(header), v->handle);
+    gtk_box_append(GTK_BOX(v->handle), title);
+    GtkGesture *drag = gtk_gesture_drag_new();
+    g_signal_connect(drag, "drag-update", G_CALLBACK(drag_panel), v);
+    gtk_widget_add_controller(v->handle, GTK_EVENT_CONTROLLER(drag));
     v->subtitle = gtk_label_new("Local");
     gtk_widget_add_css_class(v->subtitle, "dim-label");
     gtk_label_set_ellipsize(GTK_LABEL(v->subtitle), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_max_width_chars(GTK_LABEL(v->subtitle), 14);
-    gtk_box_append(GTK_BOX(header), v->subtitle);
+    gtk_box_append(GTK_BOX(v->handle), v->subtitle);
     v->save = icon_button(header, "document-save-as-symbolic", "Save a Copy", G_CALLBACK(save_as), v);
     gtk_widget_set_visible(v->save, FALSE);
     v->expand = icon_button(header, "view-fullscreen-symbolic", "Expand preview", G_CALLBACK(toggle), v);
@@ -472,7 +579,7 @@ end:
     preview_unref(v);
 }
 void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean explicit_link) {
-    if (kind == HIDDEN || p->closed || !pane_root(p) || !pane_overlay(p)) return;
+    if (kind == HIDDEN || p->closed || !pane_root(p) || !gtk_widget_get_mapped(p->render)) return;
     for (GList *it = panes; it; it = it->next)
         preview_close(it->data);
     Preview *v = p->preview = g_atomic_rc_box_new0(Preview);

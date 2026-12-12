@@ -39,6 +39,17 @@ label.url-overlay.right {
   color: var(--window-fg-color);
 }
 
+window.floating-preview {
+  background-color: transparent;
+}
+
+window.floating-preview > .embodied-preview {
+  margin: 4px 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
 .pane-title-bar {
   min-height: 21px;
   padding: 0 8px;

@@ -40,6 +40,9 @@ struct Preview {
     char *input, *name, *path, *pwd;
     gboolean local, explicit_link, closed, loaded, truncated, changing;
     GtkWidget *card, *content, *controls, *expand, *save, *subtitle, *view, *notice;
+    GtkWidget *popup, *handle;
+    GdkRectangle popup_anchor;
+    int popup_x, popup_y;
     GtkWindow *window;
     Image image;
     GtkWidget *picture, *zoom_label;
