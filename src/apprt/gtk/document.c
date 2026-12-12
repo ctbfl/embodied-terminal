@@ -36,6 +36,54 @@ typedef enum {
     N_STYLES
 } Style;
 
+// A paintable preserves its place in the text when the texture is evicted.
+// Multiple references to the same picture share both geometry and storage.
+typedef struct {
+    GObject parent;
+    GdkTexture *texture;
+    int width, height;
+} InlinePicture;
+typedef GObjectClass InlinePictureClass;
+
+static int picture_width(GdkPaintable *p) {
+    return ((InlinePicture *)p)->width;
+}
+static int picture_height(GdkPaintable *p) {
+    return ((InlinePicture *)p)->height;
+}
+static void picture_snapshot(GdkPaintable *p, GdkSnapshot *snapshot, double w, double h) {
+    InlinePicture *pic = (InlinePicture *)p;
+    if (pic->texture) gdk_paintable_snapshot(GDK_PAINTABLE(pic->texture), snapshot, w, h);
+}
+static void paintable_init(GdkPaintableInterface *iface) {
+    iface->get_intrinsic_width = picture_width;
+    iface->get_intrinsic_height = picture_height;
+    iface->snapshot = picture_snapshot;
+}
+G_DEFINE_FINAL_TYPE_WITH_CODE(InlinePicture, inline_picture, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(GDK_TYPE_PAINTABLE, paintable_init))
+static void picture_dispose(GObject *obj) {
+    g_clear_object(&((InlinePicture *)obj)->texture);
+    G_OBJECT_CLASS(inline_picture_parent_class)->dispose(obj);
+}
+static void inline_picture_class_init(InlinePictureClass *klass) {
+    G_OBJECT_CLASS(klass)->dispose = picture_dispose;
+}
+static void inline_picture_init(InlinePicture *pic) {
+}
+
+static void fit_picture(InlinePicture *pic, int width) {
+    if (!pic->texture) return;
+    int w = gdk_texture_get_width(pic->texture);
+    int h = gdk_texture_get_height(pic->texture);
+    int new_width = MIN(width, w);
+    int new_height = MAX(1, (int)round((double)h * new_width / w));
+    if (pic->width == new_width && pic->height == new_height) return;
+    pic->width = new_width;
+    pic->height = new_height;
+    gdk_paintable_invalidate_size(GDK_PAINTABLE(pic));
+}
+
 typedef struct {
     Style style;
     int start, end;
@@ -45,7 +93,9 @@ typedef struct {
     int table_width;
     GtkWidget *scroll;
     GtkTextMark *mark;
-    gboolean done, ready;
+    gboolean done, ready, loading;
+    InlinePicture *picture;
+    guint64 seen;
 } Range;
 
 typedef struct {
@@ -69,6 +119,8 @@ typedef struct {
     guint pixels, formulas, in_image;
     guint pending, image_pixels, highlights;
     GPtrArray *deferred;
+    GQueue resident;
+    guint64 pass;
     GHashTable *languages, *resources;
     char *directory;
     Session *session;
@@ -83,6 +135,7 @@ static void free_document(gpointer data) {
     if (doc->text) g_string_free(doc->text, TRUE);
     if (doc->math) g_string_free(doc->math, TRUE);
     g_clear_pointer(&doc->deferred, g_ptr_array_unref);
+    g_queue_clear(&doc->resident);
     g_clear_pointer(&doc->languages, g_hash_table_unref);
     g_clear_pointer(&doc->resources, g_hash_table_unref);
     g_free(doc->directory);
@@ -94,6 +147,7 @@ static void free_document(gpointer data) {
         Range *r = &g_array_index(doc->ranges, Range, i);
         g_free(r->detail);
         g_clear_object(&r->image);
+        g_clear_object(&r->picture);
         if (r->tabs) pango_tab_array_free(r->tabs);
     }
     g_array_unref(doc->ranges);
@@ -578,7 +632,31 @@ static void decode(GTask *task, gpointer source, gpointer data, GCancellable *ca
     if (error)
         g_task_return_error(task, g_steal_pointer(&error));
     else
-        g_task_return_pointer(task, texture, g_object_unref);
+        g_task_return_pointer(task, texture, texture ? g_object_unref : NULL);
+}
+
+static guint pixel_count(GdkTexture *texture) {
+    return gdk_texture_get_width(texture) * gdk_texture_get_height(texture);
+}
+
+static gboolean reserve_picture(Document *d, guint pixels) {
+    while (d->image_pixels + pixels > PIXEL_LIMIT) {
+        GList *oldest = NULL;
+        for (GList *it = d->resident.head; it; it = it->next) {
+            Range *r = it->data;
+            if (r->seen == d->pass) continue;
+            if (!oldest || r->seen < ((Range *)oldest->data)->seen) oldest = it;
+        }
+        if (!oldest) return FALSE;
+        Range *r = oldest->data;
+        g_queue_delete_link(&d->resident, oldest);
+        d->image_pixels -= pixel_count(r->picture->texture);
+        g_clear_object(&r->picture->texture);
+        gdk_paintable_invalidate_contents(GDK_PAINTABLE(r->picture));
+        r->ready = FALSE;
+    }
+    d->image_pixels += pixels;
+    return TRUE;
 }
 
 static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
@@ -589,12 +667,14 @@ static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
     d->pending--;
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) texture = g_task_propagate_pointer(G_TASK(result), &error);
-    if (texture) {
-        guint pixels = gdk_texture_get_width(texture) * gdk_texture_get_height(texture);
-        if (r->style == MATH || pixels <= PIXEL_LIMIT - d->image_pixels) {
-            if (r->style == PICTURE) d->image_pixels += pixels;
-            r->image = g_steal_pointer(&texture);
-        }
+    r->loading = FALSE;
+    if (texture && r->style == MATH) {
+        r->image = g_steal_pointer(&texture);
+    } else if (texture && reserve_picture(d, pixel_count(texture))) {
+        if (!r->picture) r->picture = g_object_new(inline_picture_get_type(), NULL);
+        r->picture->texture = g_steal_pointer(&texture);
+        g_queue_push_tail(&d->resident, r);
+        gdk_paintable_invalidate_contents(GDK_PAINTABLE(r->picture));
     }
     if (error) g_debug("Markdown image: %s", error->message);
     r->ready = TRUE;
@@ -665,6 +745,7 @@ static gboolean visible_work(gpointer data) {
         else
             hi = mid;
     }
+    d->pass++;
     gboolean highlighted = FALSE;
     for (guint i = lo ? lo - 1 : 0; i < d->deferred->len; i++) {
         Range *r = g_ptr_array_index(d->deferred, i);
@@ -675,9 +756,9 @@ static gboolean visible_work(gpointer data) {
             gtk_widget_set_size_request(r->scroll, MIN(r->table_width, rect.width - 36), -1);
             continue;
         }
-        if (r->done) continue;
+        if (r->done && r->style != PICTURE) continue;
         b = a;
-        gtk_text_iter_forward_chars(&b, r->end - r->start);
+        gtk_text_iter_forward_chars(&b, r->done ? 1 : r->end - r->start);
         if (gtk_text_iter_compare(&b, &top) < 0) continue;
         if (r->style == TABLE) {
             if (r->table_width > rect.width - 36) {
@@ -700,22 +781,31 @@ static gboolean visible_work(gpointer data) {
         g_autofree char *key = g_strconcat(r->style == MATH ? "m" : "p", r->detail, NULL);
         Range *cached = g_hash_table_lookup(d->resources, key);
         if (!cached) {
-            if (d->pending >= 3) continue;
-            if (r->style == PICTURE && d->image_pixels >= PIXEL_LIMIT) {
-                r->done = TRUE;
-                continue;
-            }
             g_hash_table_insert(d->resources, g_steal_pointer(&key), r);
-            g_autoptr(GTask) task = g_task_new(self->document, d->cancel, decoded, r);
-            g_task_set_task_data(task, r, NULL);
+            cached = r;
+        }
+        cached->seen = d->pass;
+        if (!cached->ready) {
+            if (cached->loading || d->pending >= 3) continue;
+            cached->loading = TRUE;
+            g_autoptr(GTask) task = g_task_new(self->document, d->cancel, decoded, cached);
+            g_task_set_task_data(task, cached, NULL);
             ++d->pending;
             g_task_run_in_thread(task, decode);
-        } else if (cached->ready) {
+        } else {
+            if (cached->picture) fit_picture(cached->picture, rect.width - 32);
+            if (r->done) continue;
             r->done = TRUE;
-            if (cached->image) {
-                g_autoptr(GdkPaintable) paint = fit(cached->image, rect.width - 32);
+            if (cached->image || cached->picture) {
+                g_autoptr(GdkPaintable) paint = cached->image
+                                                    ? fit(cached->image, rect.width - 32)
+                                                    : GDK_PAINTABLE(g_object_ref(cached->picture));
+                // Insert first so adjacent marks remain on the correct side.
+                gtk_text_buffer_insert_paintable(buffer, &b, paint);
+                gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
+                b = a;
+                gtk_text_iter_forward_chars(&b, r->end - r->start);
                 gtk_text_buffer_delete(buffer, &a, &b);
-                gtk_text_buffer_insert_paintable(buffer, &a, paint);
                 // Insertion invalidates all iters and may change the visible region.
                 schedule(self);
                 break;
