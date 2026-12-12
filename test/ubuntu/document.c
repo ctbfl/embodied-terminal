@@ -322,14 +322,24 @@ static void decoder(void) {
     g_autoptr(GBytes) data = read_file(path, NULL, MEDIA_LIMIT, FALSE, NULL, stop, &error);
     g_assert_no_error(error);
     Pdf doc = {0};
-    g_autoptr(GdkTexture) a = pdf_render(&doc, data, 1, 640, stop, &error);
+    g_autoptr(GdkTexture) a = pdf_open(&doc, NULL, data, 640, stop, &error);
     g_assert_no_error(error);
     g_assert_cmpint(doc.pages, ==, 2);
     g_assert_cmpint(gdk_texture_get_width(a), ==, 640);
-    g_autoptr(GdkTexture) b = pdf_render(&doc, NULL, 2, 640, stop, &error);
+    g_autoptr(GdkTexture) b = pdf_render(&doc, 2, 640, stop, &error);
     g_assert_no_error(error);
     g_assert_cmpint(gdk_texture_get_width(b), ==, 480);
     pdf_close(&doc, stop);
+
+    Pdf local = {0};
+    g_autoptr(GdkTexture) first = pdf_open(&local, path, NULL, 640, stop, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(gdk_texture_get_width(first), ==, 640);
+    g_assert_cmpint(remove(path), ==, 0);
+    g_autoptr(GdkTexture) second = pdf_render(&local, 2, 640, stop, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(gdk_texture_get_width(second), ==, 480);
+    pdf_close(&local, stop);
 
     g_autoptr(GBytes) bytes = sample_jpeg(3200, 2400);
     Image img = {0};

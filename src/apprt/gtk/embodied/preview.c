@@ -497,7 +497,7 @@ static void update_page(Preview *v) {
 static void render_page(GTask *task, gpointer source, gpointer data, GCancellable *stop) {
     Preview *v = data;
     g_autoptr(GError) err = NULL;
-    GdkTexture *texture = pdf_render(&v->pdf, NULL, v->page, 1650, stop, &err);
+    GdkTexture *texture = pdf_render(&v->pdf, v->page, 1650, stop, &err);
     if (texture)
         g_task_return_pointer(task, texture, g_object_unref);
     else
@@ -565,7 +565,7 @@ static gboolean load(Preview *v, GError **error) {
                 g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Choose a regular file");
                 return FALSE;
             }
-        } else {
+        } else if (v->kind != PDF) {
             v->bytes = read_file(v->path, NULL, limit, text, &v->truncated, v->stop, error);
             if (!v->bytes) return FALSE;
         }
@@ -592,7 +592,7 @@ static gboolean load(Preview *v, GError **error) {
             g_clear_pointer(&v->bytes, g_bytes_unref);
     } else if (v->kind == PDF) {
         v->page = 1;
-        v->image.texture = pdf_render(&v->pdf, v->bytes, 1, 1650, v->stop, error);
+        v->image.texture = pdf_open(&v->pdf, v->path, v->bytes, 1650, v->stop, error);
         g_clear_pointer(&v->bytes, g_bytes_unref);
         if (!v->image.texture) return FALSE;
     }

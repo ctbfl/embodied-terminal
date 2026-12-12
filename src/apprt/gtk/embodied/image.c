@@ -9,6 +9,21 @@ static gpointer invalid(GError **error, const char *reason) {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, reason);
     return NULL;
 }
+static int open_regular(const char *path, guint64 *size, GError **error) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        invalid(error, g_strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(fd);
+        invalid(error, "Choose a regular file");
+        return -1;
+    }
+    if (size) *size = st.st_size;
+    return fd;
+}
 GBytes *read_file(const char *path, const Session *session, gsize limit, gboolean partial,
                   gboolean *truncated, GCancellable *stop, GError **error) {
     g_autoptr(Remote) remote = NULL;
@@ -19,14 +34,8 @@ GBytes *read_file(const char *path, const Session *session, gsize limit, gboolea
         if (!remote) return NULL;
         size = remote_size(remote);
     } else {
-        struct stat st;
-        fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0) return invalid(error, g_strerror(errno));
-        if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) {
-            close(fd);
-            return invalid(error, "Choose a regular file");
-        }
-        size = st.st_size;
+        fd = open_regular(path, &size, error);
+        if (fd < 0) return NULL;
     }
     if (size > limit && !partial) {
         if (fd >= 0) close(fd);
@@ -59,23 +68,37 @@ static void interrupt(GCancellable *stop, gpointer data) {
 void pdf_close(Pdf *pdf, GCancellable *stop) {
     if (pdf->cancel_id) g_cancellable_disconnect(stop, pdf->cancel_id);
     pdf->cancel_id = 0;
+    pdf->pages = 0;
     if (pdf->child) {
         g_output_stream_close(g_subprocess_get_stdin_pipe(pdf->child), NULL, NULL);
         g_clear_object(&pdf->child);
     }
 }
 
+static gboolean start_decoder(Pdf *pdf, const char *format, const char *path, GCancellable *stop,
+                              GError **error) {
+    g_autofree char *exe = g_file_read_link("/proc/self/exe", error);
+    if (!exe) return FALSE;
+    g_autofree char *bin = g_path_get_dirname(exe);
+    g_autofree char *helper = g_build_filename(bin, "..", "libexec", "embodied-decoder", NULL);
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+        G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE);
+    if (path) {
+        int fd = open_regular(path, NULL, error);
+        if (fd < 0) return FALSE;
+        // Let Poppler seek on this exact file without copying it through the terminal.
+        g_subprocess_launcher_take_fd(launcher, fd, 3);
+    }
+    pdf->child = g_subprocess_launcher_spawn(launcher, error, helper, format, NULL);
+    if (!pdf->child) return FALSE;
+    pdf->cancel_id = g_cancellable_connect(stop, G_CALLBACK(interrupt), pdf->child, NULL);
+    return TRUE;
+}
+
 static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second, const char *format,
                           GCancellable *stop, GError **error) {
     if (!pdf->child) {
-        g_autofree char *exe = g_file_read_link("/proc/self/exe", error);
-        if (!exe) return NULL;
-        g_autofree char *bin = g_path_get_dirname(exe);
-        g_autofree char *helper = g_build_filename(bin, "..", "libexec", "embodied-decoder", NULL);
-        pdf->child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
-                                      error, helper, format, NULL);
-        if (!pdf->child) return NULL;
-        pdf->cancel_id = g_cancellable_connect(stop, G_CALLBACK(interrupt), pdf->child, NULL);
+        if (!start_decoder(pdf, format, NULL, stop, error)) return NULL;
         GOutputStream *input = g_subprocess_get_stdin_pipe(pdf->child);
         guint32 length = g_bytes_get_size(bytes);
         if (!g_output_stream_write_all(input, &length, 4, NULL, stop, error) ||
@@ -98,14 +121,18 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
     g_autofree guint8 *pixels = g_malloc(size);
     if (!g_input_stream_read_all(output, pixels, size, &n, stop, error)) return NULL;
     if (n != size) return invalid(error, "Incomplete image data");
-    pdf->pages = header[2];
+    if (!pdf->pages) pdf->pages = header[2];
     g_autoptr(GBytes) data = g_bytes_new_take(g_steal_pointer(&pixels), size);
     return gdk_memory_texture_new(header[0], header[1], jpeg ? GDK_MEMORY_R8G8B8 : GDK_MEMORY_DEFAULT,
                                   data, stride);
 }
-GdkTexture *pdf_render(Pdf *pdf, GBytes *bytes, guint page, guint edge, GCancellable *stop,
-                       GError **error) {
-    return render(pdf, bytes, page, edge, "pdf", stop, error);
+GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint edge, GCancellable *stop,
+                     GError **error) {
+    if (!bytes && !start_decoder(pdf, "pdf-fd", path, stop, error)) return NULL;
+    return render(pdf, bytes, 1, edge, "pdf", stop, error);
+}
+GdkTexture *pdf_render(Pdf *pdf, guint page, guint edge, GCancellable *stop, GError **error) {
+    return render(pdf, NULL, page, edge, "pdf", stop, error);
 }
 
 void image_clear(Image *img) {

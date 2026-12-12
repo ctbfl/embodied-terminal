@@ -15,7 +15,8 @@ static gboolean write_pixels(guint32 width, guint32 height, guint32 pages, guint
 }
 static int pdf(GBytes *bytes) {
     g_autoptr(GError) error = NULL;
-    PopplerDocument *doc = poppler_document_new_from_bytes(bytes, NULL, &error);
+    PopplerDocument *doc = bytes ? poppler_document_new_from_bytes(bytes, NULL, &error)
+                                 : poppler_document_new_from_fd(3, NULL, &error);
     if (!doc) {
         g_printerr("Cannot open PDF: %s\n", error->message);
         return 1;
@@ -124,6 +125,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 1;
     const struct rlimit memory = {1024ul * 1024 * 1024, 1024ul * 1024 * 1024};
     if (setrlimit(RLIMIT_AS, &memory) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return 1;
+    if (!strcmp(argv[1], "pdf-fd")) return pdf(NULL);
     guint32 size;
     if (fread(&size, 4, 1, stdin) != 1 || !size || size > 100 * 1024 * 1024) return 1;
     g_autoptr(GBytes) bytes = g_bytes_new_take(g_malloc(size), size);

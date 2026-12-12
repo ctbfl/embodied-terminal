@@ -28,8 +28,9 @@ typedef struct {
     gulong cancel_id;
     guint pages;
 } Pdf;
-GdkTexture *pdf_render(Pdf *pdf, GBytes *input, guint page, guint edge, GCancellable *stop,
-                       GError **error);
+GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint edge, GCancellable *stop,
+                     GError **error);
+GdkTexture *pdf_render(Pdf *pdf, guint page, guint edge, GCancellable *stop, GError **error);
 void pdf_close(Pdf *pdf, GCancellable *stop);
 
 struct Preview {
