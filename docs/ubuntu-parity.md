@@ -13,7 +13,7 @@ The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux7_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux8_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
