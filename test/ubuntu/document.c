@@ -394,9 +394,13 @@ static void scroll_pdf(void) {
     g_signal_emit_by_name(next, "clicked");
     wait_for_color(scroll, 0xff0000ff);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 2 of 500");
+    g_assert_true(gtk_widget_grab_focus(back));
     g_signal_emit_by_name(back, "clicked");
     wait_for_color(scroll, 0xffff0000);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 1 of 500");
+    GtkWidget *focus = gtk_window_get_focus(window);
+    g_assert_nonnull(focus);
+    g_assert_true(focus == view || gtk_widget_is_ancestor(focus, view));
     for (int i = 1; i <= 50; i++) gtk_adjustment_set_value(y, i * height / 50);
     wait_for_color(scroll, 0xff00ff00);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 500 of 500");

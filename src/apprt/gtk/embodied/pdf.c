@@ -38,14 +38,20 @@ static GObject *open_pdf(int fd, GCancellable *stop, GError **error) {
     return G_OBJECT(doc);
 }
 
+// Losing the last focused button would also lose the card's Esc handler.
+static void enable(Reader *r, GtkWidget *button, gboolean enabled) {
+    if (!enabled && gtk_widget_is_focus(button)) gtk_widget_grab_focus(GTK_WIDGET(r->view));
+    gtk_widget_set_sensitive(button, enabled);
+}
+
 static void update(PpsDocumentModel *model, GParamSpec *property, Reader *r) {
     int page = pps_document_model_get_page(model) + 1;
     g_autofree char *label = g_strdup_printf("Page %d of %d", page, r->pages);
     gtk_label_set_text(GTK_LABEL(r->page), label);
-    gtk_widget_set_sensitive(r->back, page > 1);
-    gtk_widget_set_sensitive(r->next, page < r->pages);
-    gtk_widget_set_sensitive(r->minus, pps_view_can_zoom_out(r->view));
-    gtk_widget_set_sensitive(r->plus, pps_view_can_zoom_in(r->view));
+    enable(r, r->back, page > 1);
+    enable(r, r->next, page < r->pages);
+    enable(r, r->minus, pps_view_can_zoom_out(r->view));
+    enable(r, r->plus, pps_view_can_zoom_in(r->view));
 }
 
 static void zoom_in(Reader *r) {
@@ -131,6 +137,7 @@ static GtkWidget *reader(GObject *document, GtkWidget *controls) {
         g_object_new(PPS_TYPE_DOCUMENT_MODEL, "annotation-model", annotation, NULL);
     r->model = model;
     r->view = pps_view_new();
+    gtk_widget_set_focusable(GTK_WIDGET(r->view), TRUE);
     r->pages = pps_document_get_n_pages(PPS_DOCUMENT(document));
     pps_view_set_page_cache_size(r->view, 48 * 1024 * 1024);
     pps_view_set_annotations_context(r->view, empty);

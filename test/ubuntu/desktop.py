@@ -359,6 +359,9 @@ def exercise(out, fixture):
     shown("Page 1 of 200")
     reader = window_id(pdf.name)
     xdo("windowfocus", "--sync", reader)
+    button("Zoom in", reader)
+    button("Zoom out", reader)
+    button("Fit width", reader)
     xdo("mousemove", "--window", reader, 400, 250, "click", "--repeat", 16, "--delay", 18, 5)
     wait(lambda: not find("Page 1 of 200"), "scroll across the first PDF page")
     xdo("key", "End")
@@ -376,7 +379,7 @@ def exercise(out, fixture):
     xdo("key", "Escape")
     wait(lambda: not find("Shrink preview"), "close PDF")
     xdo("windowfocus", "--sync", window)
-    print("Verified continuous PDF scrolling, jump to end, previous page, resize and return to top")
+    print("Verified PDF zoom, fit width, continuous scrolling, jump to end, previous page, resize and return to top")
 
     doc = out / "example.md"
     doc.write_text("# Native preview · 你好\n\nA **bold** word, *italics* and [a link](https://example.org).\n\n"
