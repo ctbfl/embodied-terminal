@@ -1,10 +1,10 @@
 #pragma once
 #include "desktop.h"
+#include "pdf.h"
 #include <glycin-gtk4.h>
 #include <gtksourceview/gtksource.h>
 
 #define MEDIA_LIMIT (100u * 1024 * 1024)
-#define PDF_MAX_EDGE 2048u
 #define PIXEL_LIMIT (16u * 1024 * 1024)
 
 typedef struct {
@@ -24,15 +24,6 @@ GdkTexture *picture_load(const char *source, const char *directory, const Sessio
                          int height, GCancellable *stop, GError **error);
 
 typedef struct Playback Playback;
-typedef struct {
-    GSubprocess *child;
-    gulong cancel_id;
-    guint pages;
-} Pdf;
-GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint width, GCancellable *stop,
-                     GError **error);
-GdkTexture *pdf_render(Pdf *pdf, guint page, guint width, GCancellable *stop, GError **error);
-void pdf_close(Pdf *pdf, GCancellable *stop);
 
 struct Preview {
     Pane *pane;
@@ -50,7 +41,8 @@ struct Preview {
     double zoom, initial_zoom, drag_x, drag_y, anchor_x, anchor_y;
     guint timer, adjust, decode_width, decode_height;
     gboolean decoding;
-    Pdf pdf;
+    const PdfModule *pdf;
+    GObject *document;
     Playback *playback;
     Remote *remote;
     GBytes *bytes;
@@ -59,7 +51,7 @@ Preview *preview_ref(Preview *v);
 void preview_unref(gpointer v);
 void preview_error(Preview *v, const char *message);
 void preview_replace(Preview *v, GtkWidget *child);
-GtkWidget *pdf_reader(Preview *v);
+gboolean pdf_open(Preview *v, GError **error);
 void preview_media(Preview *v);
 void media_toggle(Preview *v);
 gboolean media_key(Preview *v, guint key, GdkModifierType mods);

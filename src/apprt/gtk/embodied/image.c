@@ -2,6 +2,10 @@
 #include "preview.h"
 #include <libsoup/soup.h>
 #include <fcntl.h>
+#include <glib/gstdio.h>
+#include <gio/gunixoutputstream.h>
+#include <gmodule.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -65,78 +69,73 @@ GBytes *read_file(const char *path, const Session *session, gsize limit, gboolea
 static void interrupt(GCancellable *stop, gpointer data) {
     g_subprocess_force_exit(G_SUBPROCESS(data));
 }
-void pdf_close(Pdf *pdf, GCancellable *stop) {
-    if (pdf->cancel_id) g_cancellable_disconnect(stop, pdf->cancel_id);
-    pdf->cancel_id = 0;
-    pdf->pages = 0;
-    if (pdf->child) {
-        g_output_stream_close(g_subprocess_get_stdin_pipe(pdf->child), NULL, NULL);
-        g_clear_object(&pdf->child);
-    }
-}
-
-static gboolean start_decoder(Pdf *pdf, const char *format, const char *path, GCancellable *stop,
-                              GError **error) {
+static char *helper_path(const char *name, GError **error) {
     g_autofree char *exe = g_file_read_link("/proc/self/exe", error);
-    if (!exe) return FALSE;
+    if (!exe) return NULL;
     g_autofree char *bin = g_path_get_dirname(exe);
-    g_autofree char *helper = g_build_filename(bin, "..", "libexec", "embodied-decoder", NULL);
-    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
-        G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE);
-    if (path) {
-        int fd = open_regular(path, NULL, error);
-        if (fd < 0) return FALSE;
-        // Let Poppler seek on this exact file without copying it through the terminal.
-        g_subprocess_launcher_take_fd(launcher, fd, 3);
-    }
-    pdf->child = g_subprocess_launcher_spawn(launcher, error, helper, format, NULL);
-    if (!pdf->child) return FALSE;
-    pdf->cancel_id = g_cancellable_connect(stop, G_CALLBACK(interrupt), pdf->child, NULL);
-    return TRUE;
+    return g_build_filename(bin, "..", "libexec", name, NULL);
 }
 
-static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second, const char *format,
-                          GCancellable *stop, GError **error) {
-    if (!pdf->child) {
-        if (!start_decoder(pdf, format, NULL, stop, error)) return NULL;
-        GOutputStream *input = g_subprocess_get_stdin_pipe(pdf->child);
-        guint32 length = g_bytes_get_size(bytes);
-        if (!g_output_stream_write_all(input, &length, 4, NULL, stop, error) ||
-            !g_output_stream_write_all(input, g_bytes_get_data(bytes, NULL), length, NULL, stop, error))
-            return NULL;
+// SFTP has already returned the bytes. Give Papers a private, seekable
+// read-only descriptor without leaving the remote document on disk.
+static int pdf_fd(Preview *v, GError **error) {
+    if (!v->bytes) return open_regular(v->path, NULL, error);
+    g_autofd int fd = memfd_create("embodied-pdf", MFD_CLOEXEC);
+    if (fd < 0) {
+        g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(errno), g_strerror(errno));
+        return -1;
     }
-    // Images request a size. PDF requests carry page, target width and
-    // height limit so the decoder can fit unfamiliar paper in one pass.
-    guint32 req[] = {first, second, PDF_MAX_EDGE}, header[3];
-    gsize length = !strcmp(format, "pdf") ? sizeof req : 2 * sizeof *req;
-    GInputStream *output = g_subprocess_get_stdout_pipe(pdf->child);
+    g_autoptr(GOutputStream) out = g_unix_output_stream_new(fd, FALSE);
+    if (!g_output_stream_write_all(out, g_bytes_get_data(v->bytes, NULL), g_bytes_get_size(v->bytes),
+                                   NULL, v->stop, error))
+        return -1;
+    g_autofree char *path = g_strdup_printf("/proc/self/fd/%d", fd);
+    return open_regular(path, NULL, error);
+}
+
+gboolean pdf_open(Preview *v, GError **error) {
+    g_autofd int fd = pdf_fd(v, error);
+    if (fd < 0 || g_cancellable_set_error_if_cancelled(v->stop, error)) return FALSE;
+    g_autofree char *path = helper_path("libembodied-pdf.so", error);
+    if (!path) return FALSE;
+    GModule *module = g_module_open_full(path, G_MODULE_BIND_LOCAL, error);
+    if (!module) return FALSE;
+    gpointer api;
+    if (!g_module_symbol(module, "embodied_pdf", &api)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, g_module_error());
+        g_module_close(module);
+        return FALSE;
+    }
+    // Registered GTK types keep class pointers into the module.
+    g_module_make_resident(module);
+    g_module_close(module);
+    v->pdf = api;
+    v->document = v->pdf->open(fd, v->stop, error);
+    return v->document != NULL;
+}
+
+static GdkTexture *render(GSubprocess *child, GBytes *bytes, guint width, guint height, gboolean jpeg,
+                          GCancellable *stop, GError **error) {
+    GOutputStream *input = g_subprocess_get_stdin_pipe(child);
+    GInputStream *output = g_subprocess_get_stdout_pipe(child);
+    guint32 length = g_bytes_get_size(bytes), req[] = {width, height}, header[2];
     gsize n;
-    if (!g_output_stream_write_all(g_subprocess_get_stdin_pipe(pdf->child), req, length, NULL, stop,
-                                   error) ||
+    if (!g_output_stream_write_all(input, &length, sizeof length, NULL, stop, error) ||
+        !g_output_stream_write_all(input, g_bytes_get_data(bytes, NULL), length, NULL, stop, error) ||
+        !g_output_stream_write_all(input, req, sizeof req, NULL, stop, error) ||
         !g_input_stream_read_all(output, header, sizeof header, &n, stop, error))
         return NULL;
-    // Bound the PDF layout index to 8 MB even for a corrupt page count.
-    if (n != sizeof header || !header[0] || !header[1] || !header[2] || header[2] > 1000000 ||
+    if (n != sizeof header || !header[0] || !header[1] ||
         (guint64)header[0] * header[1] > PIXEL_LIMIT)
-        return invalid(error, "Document or image could not be decoded within the preview limits");
-    gboolean jpeg = !strcmp(format, "jpeg");
+        return invalid(error, "Image could not be decoded within the preview limits");
     guint stride = header[0] * (jpeg ? 3 : 4);
     gsize size = stride * header[1];
     g_autofree guint8 *pixels = g_malloc(size);
     if (!g_input_stream_read_all(output, pixels, size, &n, stop, error)) return NULL;
     if (n != size) return invalid(error, "Incomplete image data");
-    if (!pdf->pages) pdf->pages = header[2];
     g_autoptr(GBytes) data = g_bytes_new_take(g_steal_pointer(&pixels), size);
     return gdk_memory_texture_new(header[0], header[1], jpeg ? GDK_MEMORY_R8G8B8 : GDK_MEMORY_DEFAULT,
                                   data, stride);
-}
-GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint width, GCancellable *stop,
-                     GError **error) {
-    if (!bytes && !start_decoder(pdf, "pdf-fd", path, stop, error)) return NULL;
-    return render(pdf, bytes, 1, width, "pdf", stop, error);
-}
-GdkTexture *pdf_render(Pdf *pdf, guint page, guint width, GCancellable *stop, GError **error) {
-    return render(pdf, NULL, page, width, "pdf", stop, error);
 }
 
 void image_clear(Image *img) {
@@ -205,9 +204,14 @@ gboolean image_decode(Image *img, GBytes *bytes, int w, int h, GCancellable *sto
     const guint8 *buf = g_bytes_get_data(bytes, &n);
     const char *format = simple_jpeg(buf, n, img) ? "jpeg" : simple_png(buf, n, img) ? "png" : NULL;
     if (format) {
-        Pdf job = {0};
-        img->texture = render(&job, bytes, w, h, format, stop, error);
-        pdf_close(&job, stop);
+        g_autofree char *path = helper_path("embodied-decoder", error);
+        if (!path) return FALSE;
+        g_autoptr(GSubprocess) child = g_subprocess_new(
+            G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, error, path, format, NULL);
+        if (!child) return FALSE;
+        gulong cancel = g_cancellable_connect(stop, G_CALLBACK(interrupt), child, NULL);
+        img->texture = render(child, bytes, w, h, !strcmp(format, "jpeg"), stop, error);
+        g_cancellable_disconnect(stop, cancel);
         return img->texture != NULL;
     }
     g_autoptr(GlyLoader) loader = gly_loader_new_for_bytes(bytes);

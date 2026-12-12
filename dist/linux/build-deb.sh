@@ -11,9 +11,10 @@ stage="$out/stage"
 pkg="$out/package"
 private="$pkg/usr/lib/embodied-terminal"
 arch=$(dpkg --print-architecture)
-version=0.1.1~dev.linux9
+version=0.1.1~dev.linux10
 pkg-config --print-errors --atleast-version=4.18 gtk4
-pkg-config --print-errors --atleast-version=1.7 libadwaita-1
+pkg-config --print-errors --atleast-version=1.8 libadwaita-1
+pkg-config --print-errors --atleast-version=25.07 poppler-glib
 
 # Ubuntu's Blueprint is too old for builds from a Ghostty checkout.
 # Neither the compiler nor the Zig toolchain is part of the package.
@@ -53,7 +54,27 @@ cmake -S "$out/md4c" -B "$out/md4c-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_HTML_LIBRARY=OFF -DBUILD_MD2HTML_EXECUTABLE=OFF
 cmake --build "$out/md4c-build" --target install
 
+# Build the same private Papers reader as the Flatpak. The Ubuntu 26.04
+# library retains a document and its page cache after closing the view.
+fetch papers-50.3.tar.xz https://download.gnome.org/sources/papers/50/papers-50.3.tar.xz \
+    3ed2b22d4894351f02441e8688a0603b651226bfd510129f952780035e3ad24a
+patch -d "$out/papers-50.3" -p1 <dist/linux/papers-lifetime.patch
 export PATH="$native/bin:$PATH"
+# The PDF backend path is compiled into libppsdocument. Use its installed
+# location at runtime and relocate only the build-time pkg-config files.
+prefix=/usr/lib/embodied-terminal
+meson setup "$out/papers-build" "$out/papers-50.3" --prefix="$prefix" --libdir=lib --buildtype=release \
+    -Dshell=false -Dpreviewer=false -Dthumbnailer=false -Dnautilus=false \
+    -Dcomics=disabled -Ddjvu=disabled -Dtiff=disabled -Dpdf=enabled \
+    -Dtests=false -Dfile_tests=false -Ddocumentation=false -Duser_doc=false \
+    -Dintrospection=disabled -Dsysprof=disabled -Dkeyring=disabled \
+    -Dgtk_unix_print=disabled -Dspell_check=disabled
+meson install -C "$out/papers-build" --destdir "$out/papers-stage"
+papers="$out/papers-stage$prefix"
+for pc in "$papers"/lib/pkgconfig/papers-*.pc; do
+    sed "s|^prefix=.*|prefix=$papers|" "$pc" >"$native/lib/pkgconfig/$(basename "$pc")"
+done
+
 export PKG_CONFIG_PATH="$native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 # Ubuntu pkgconf includes private Kerberos headers via libsoup and Poppler.
 # Zig accepts -I but rejects a separate -isystem token. Keep the correction
@@ -71,10 +92,15 @@ zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dflatpak=false -Dstrip=true \
 # Keep Ghostty's resource discovery and shell integration relative to its
 # executable. Do not claim /usr/bin/ghostty or its system data directories.
 mkdir -p "$pkg"/{DEBIAN,usr/bin,usr/share} "$private"/{bin,lib,share}
+install -Dm755 "$stage/libexec/libembodied-pdf.so" "$private/libexec/libembodied-pdf.so"
 install -Dm755 "$stage/libexec/embodied-decoder" "$private/libexec/embodied-decoder"
 install -m755 "$stage/bin/ghostty" "$private/bin/ghostty"
 ln -s ../lib/embodied-terminal/bin/ghostty "$pkg/usr/bin/embodied-terminal"
 install -m644 "$native/lib/liblasem-0.6.so.0" "$native/lib/libmd4c.so.0" "$private/lib/"
+cp -a "$papers/lib/papers" "$private/lib/"
+install -m644 "$papers"/lib/libpps{view-4.0.so.5,document-4.0.so.6} "$private/lib/"
+patchelf --set-rpath '$ORIGIN/../lib' "$private/libexec/libembodied-pdf.so"
+patchelf --set-rpath '$ORIGIN' "$private/lib/libppsview-4.0.so.5"
 patchelf --set-rpath '$ORIGIN/../lib' "$private/bin/ghostty"
 cp -a "$stage/share"/{ghostty,terminfo} "$private/share/"
 cp -a "$stage/share"/{applications,dbus-1,gtksourceview-5,icons,metainfo} "$pkg/usr/share/"
@@ -85,6 +111,7 @@ else
 fi
 doc="$pkg/usr/share/doc/embodied-terminal"
 install -Dm644 LICENSE "$doc/copyright"
+install -m644 "$out/papers-50.3/COPYING" "$doc/COPYING.papers"
 install -m644 "$out/md4c/LICENSE.md" "$doc/LICENSE.md4c"
 install -m644 "$out/lasem/COPYING" "$doc/COPYING.lasem"
 install -m644 "$out/lasem/itex2mml/COPYING.itex2MML" "$doc/"
@@ -97,10 +124,11 @@ Priority: optional
 Maintainer: Embodied Terminal contributors <embodied-terminal@users.noreply.github.com>
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libpango-1.0-0 (>= 1.56),
- libadwaita-1-0 (>= 1.7),
+ libadwaita-1-0 (>= 1.8),
  libgtk4-layer-shell0, libgtksourceview-5-0, libxml2-16,
  libegl1, libx11-6, libwayland-client0, libjson-glib-1.0-0, libsoup-3.0-0,
- libglycin-gtk4-2-0, glycin-loaders, libturbojpeg0, libpoppler-glib8t64,
+ libglycin-gtk4-2-0, glycin-loaders, libturbojpeg0,
+ libpoppler-glib8t64, libexempi8,
  libgstreamer1.0-0, libgstreamer-plugins-base1.0-0,
  gstreamer1.0-gtk4, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
  openssh-client, procps

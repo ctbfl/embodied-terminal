@@ -308,117 +308,141 @@ static void png_preview(gboolean alpha) {
     image_clear(&img);
 }
 
-// Inspect actual GTK textures, including both sides of a page boundary.
-static void wait_for_pages(GtkWidget *view, guint expected) {
+// Verify pixels, not just navigation state. The first page is red and
+// the last green, with a landscape page among the portrait pages.
+static void wait_for_color(GtkWidget *scroll, guint32 expected) {
+    g_autoptr(GdkPaintable) paintable = gtk_widget_paintable_new(scroll);
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (g_get_monotonic_time() < deadline) {
         g_main_context_iteration(NULL, FALSE);
-        GtkSnapshot *snapshot = gtk_snapshot_new();
-        GTK_WIDGET_GET_CLASS(view)->snapshot(view, snapshot);
-        g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(snapshot);
-        if (node && gsk_render_node_get_node_type(node) == GSK_CONTAINER_NODE) {
-            guint count = 0;
-            for (guint i = 0; i < gsk_container_node_get_n_children(node); i++) {
-                GskRenderNode *child = gsk_container_node_get_child(node, i);
-                if (gsk_render_node_get_node_type(child) == GSK_TEXTURE_NODE) count++;
+        int w = gtk_widget_get_width(scroll), h = gtk_widget_get_height(scroll);
+        if (w && h) {
+            GtkSnapshot *snapshot = gtk_snapshot_new();
+            gdk_paintable_snapshot(paintable, snapshot, w, h);
+            g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(snapshot);
+            if (node) {
+                GskRenderer *renderer = gtk_native_get_renderer(gtk_widget_get_native(scroll));
+                graphene_rect_t center = GRAPHENE_RECT_INIT(w / 2, h / 2, 1, 1);
+                g_autoptr(GdkTexture) pixel = gsk_renderer_render_texture(renderer, node, &center);
+                guint32 actual;
+                gdk_texture_download(pixel, (guchar *)&actual, 4);
+                if (actual == expected) return;
             }
-            if (count == expected) return;
         }
         g_usleep(1000);
     }
-    g_error("Expected %u rendered PDF pages in the viewport", expected);
+    g_error("Timed out waiting for PDF page color %#x", expected);
 }
 
 static void scroll_pdf(void) {
     g_autofree char *path = g_build_filename(g_get_tmp_dir(), "mixed.pdf", NULL);
     cairo_surface_t *pdf = cairo_pdf_surface_create(path, 600, 800);
+    cairo_t *cr = cairo_create(pdf);
     for (int i = 1; i <= 500; i++) {
         cairo_pdf_surface_set_size(pdf, i == 2 ? 800 : 600, i == 2 ? 400 : 800);
-        cairo_surface_show_page(pdf);
+        cairo_set_source_rgb(cr, i == 1, i == 500, i == 2);
+        cairo_paint(cr);
+        if (i == 1) {
+            cairo_set_source_rgb(cr, 0, 0, 0);
+            cairo_move_to(cr, 32, 40);
+            cairo_show_text(cr, "Selectable text");
+        }
+        cairo_show_page(cr);
     }
+    cairo_destroy(cr);
     cairo_surface_finish(pdf);
     g_assert_cmpint(cairo_surface_status(pdf), ==, CAIRO_STATUS_SUCCESS);
     cairo_surface_destroy(pdf);
     g_autoptr(GCancellable) stop = g_cancellable_new();
     g_autoptr(GError) error = NULL;
-    Preview preview = {.stop = stop, .controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)};
-    preview.image.texture = pdf_open(&preview.pdf, path, NULL, 504, stop, &error);
+    Preview preview = {.stop = stop, .path = path};
+    g_assert_true(pdf_open(&preview, &error));
     g_assert_no_error(error);
-    GdkTexture *first = preview.image.texture;
-    g_object_add_weak_pointer(G_OBJECT(first), (gpointer *)&first);
-    GtkWidget *scroll = pdf_reader(&preview);
+    g_autoptr(GBytes) data = read_file(path, NULL, MEDIA_LIMIT, FALSE, NULL, stop, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(remove(path), ==, 0);
+    GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    GtkWidget *scroll = preview.pdf->reader(preview.document, controls);
     GtkWidget *view = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroll));
+    g_assert_cmpstr(G_OBJECT_TYPE_NAME(view), ==, "PpsView");
     GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(box), scroll);
-    gtk_box_append(GTK_BOX(box), preview.controls);
-    GtkWidget *back = gtk_widget_get_first_child(preview.controls);
+    gtk_box_append(GTK_BOX(box), controls);
+    GtkWidget *back = gtk_widget_get_first_child(controls);
     GtkLabel *number = GTK_LABEL(gtk_widget_get_next_sibling(back));
+    GtkWidget *next = gtk_widget_get_next_sibling(GTK_WIDGET(number));
     GtkWindow *window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_child(window, box);
     gtk_window_set_default_size(window, 504, 338);
     gtk_window_present(window);
-    wait_for_pages(view, 1);
+    wait_for_color(scroll, 0xffff0000);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 1 of 500");
     g_assert_false(gtk_widget_get_sensitive(back));
-    gtk_adjustment_set_value(y, 500);
-    wait_for_pages(view, 2);
-    g_signal_emit_by_name(gtk_widget_get_last_child(preview.controls), "clicked");
+    double height = gtk_adjustment_get_upper(y);
+    g_assert_true(preview.pdf->key(scroll, GDK_KEY_plus, GDK_CONTROL_MASK));
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (gtk_adjustment_get_upper(y) <= height) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+    }
+    g_assert_true(preview.pdf->key(scroll, GDK_KEY_0, GDK_CONTROL_MASK));
+    while (gtk_adjustment_get_upper(y) != height) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+    }
+    g_signal_emit_by_name(next, "clicked");
+    wait_for_color(scroll, 0xff0000ff);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 2 of 500");
     g_signal_emit_by_name(back, "clicked");
-    g_assert_cmpfloat(gtk_adjustment_get_value(y), ==, 0);
-    for (int i = 1; i <= 500; i++)
-        gtk_adjustment_set_value(y, i * gtk_adjustment_get_upper(y) / 500);
-    wait_for_pages(view, 1);
+    wait_for_color(scroll, 0xffff0000);
+    g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 1 of 500");
+    for (int i = 1; i <= 50; i++) gtk_adjustment_set_value(y, i * height / 50);
+    wait_for_color(scroll, 0xff00ff00);
     g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 500 of 500");
-    g_assert_false(gtk_widget_get_sensitive(gtk_widget_get_last_child(preview.controls)));
-    gtk_adjustment_set_value(y, 0);
-    wait_for_pages(view, 1);
-    // GTK can retain the last frame until the next paint.
-    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
-    while (first && g_get_monotonic_time() < deadline) {
+    g_assert_false(gtk_widget_get_sensitive(next));
+    g_assert_true(preview.pdf->key(scroll, GDK_KEY_Home, 0));
+    wait_for_color(scroll, 0xffff0000);
+    g_assert_true(preview.pdf->key(scroll, GDK_KEY_a, GDK_CONTROL_MASK));
+    g_assert_true(preview.pdf->key(scroll, GDK_KEY_c, GDK_CONTROL_MASK));
+    GdkContentProvider *copy = gdk_clipboard_get_content(gtk_widget_get_clipboard(view));
+    g_assert_nonnull(copy);
+    g_auto(GValue) value = G_VALUE_INIT;
+    g_value_init(&value, G_TYPE_STRING);
+    g_assert_true(gdk_content_provider_get_value(copy, &value, &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(strstr(g_value_get_string(&value), "Selectable text"));
+    gtk_adjustment_set_value(y, height / 2);
+    GObject *doc = preview.document;
+    g_object_add_weak_pointer(doc, (gpointer *)&doc);
+    g_clear_object(&preview.document);
+    gtk_window_destroy(window);
+    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (doc && g_get_monotonic_time() < deadline) {
         g_main_context_iteration(NULL, FALSE);
         g_usleep(1000);
     }
-    g_assert_null(first);
-    gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y) / 2);
+    g_assert_null(doc);
+
+    // Exercise the SFTP byte path, including cancellation and a bad file.
+    preview.bytes = data;
+    g_assert_true(pdf_open(&preview, &error));
+    g_assert_no_error(error);
+    g_clear_object(&preview.document);
     g_cancellable_cancel(stop);
-    gtk_window_destroy(window);
+    g_assert_false(pdf_open(&preview, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error(&error);
+    g_cancellable_reset(stop);
+    g_autoptr(GBytes) invalid = g_bytes_new_static("%PDF-", 5);
+    preview.bytes = invalid;
+    g_assert_false(pdf_open(&preview, &error));
+    g_assert_nonnull(error);
 }
 
 static void decoder(void) {
-    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "two.pdf", NULL);
-    cairo_surface_t *pdf = cairo_pdf_surface_create(path, 320, 240);
-    cairo_surface_show_page(pdf);
-    cairo_pdf_surface_set_size(pdf, 240, 320);
-    cairo_surface_show_page(pdf);
-    cairo_surface_finish(pdf);
-    g_assert_cmpint(cairo_surface_status(pdf), ==, CAIRO_STATUS_SUCCESS);
-    cairo_surface_destroy(pdf);
     g_autoptr(GCancellable) stop = g_cancellable_new();
     g_autoptr(GError) error = NULL;
-    g_autoptr(GBytes) data = read_file(path, NULL, MEDIA_LIMIT, FALSE, NULL, stop, &error);
-    g_assert_no_error(error);
-    Pdf doc = {0};
-    g_autoptr(GdkTexture) a = pdf_open(&doc, NULL, data, 640, stop, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(doc.pages, ==, 2);
-    g_assert_cmpint(gdk_texture_get_width(a), ==, 640);
-    g_autoptr(GdkTexture) b = pdf_render(&doc, 2, 640, stop, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(gdk_texture_get_height(b), ==, 854);
-    pdf_close(&doc, stop);
-
-    Pdf local = {0};
-    g_autoptr(GdkTexture) first = pdf_open(&local, path, NULL, 640, stop, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(gdk_texture_get_width(first), ==, 640);
-    g_assert_cmpint(remove(path), ==, 0);
-    g_autoptr(GdkTexture) second = pdf_render(&local, 2, 640, stop, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(gdk_texture_get_height(second), ==, 854);
-    pdf_close(&local, stop);
-
     g_autoptr(GBytes) bytes = sample_jpeg(3200, 2400);
     Image img = {0};
     g_assert_true(image_decode(&img, bytes, 800, 600, stop, &error));

@@ -254,13 +254,30 @@ fn addLinuxAppResources(
             }),
         });
         decoder.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied/decoder.c") });
-        for ([_][]const u8{ "poppler-glib", "libturbojpeg", "cairo" }) |lib| {
+        for ([_][]const u8{ "glib-2.0", "libturbojpeg", "cairo" }) |lib| {
             decoder.root_module.linkSystemLibrary(lib, .{ .use_pkg_config = .force });
         }
         const install_decoder = b.addInstallArtifact(decoder, .{
             .dest_dir = .{ .override = .{ .custom = "libexec" } },
         });
         try steps.append(b.allocator, &install_decoder.step);
+
+        const pdf = b.addLibrary(.{
+            .name = "embodied-pdf",
+            .linkage = .dynamic,
+            .root_module = b.createModule(.{
+                .target = cfg.target,
+                .optimize = cfg.optimize,
+                .strip = cfg.strip,
+                .link_libc = true,
+            }),
+        });
+        pdf.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied/pdf.c") });
+        pdf.root_module.linkSystemLibrary("papers-view-4.0", .{ .search_strategy = .mode_first });
+        const install_pdf = b.addInstallArtifact(pdf, .{
+            .dest_dir = .{ .override = .{ .custom = "libexec" } },
+        });
+        try steps.append(b.allocator, &install_pdf.step);
 
         // Keep the Markdown font and its license private to the reader.
         const fonts = b.addInstallDirectory(.{

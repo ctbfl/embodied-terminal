@@ -9,7 +9,7 @@ Preview *preview_ref(Preview *v) {
 }
 static void destroy(gpointer data) {
     Preview *v = data;
-    pdf_close(&v->pdf, v->stop);
+    g_clear_object(&v->document);
     image_clear(&v->image);
     g_clear_pointer(&v->bytes, g_bytes_unref);
     if (v->remote) remote_free(v->remote);
@@ -73,24 +73,9 @@ static gboolean close_window(GtkWindow *window, Preview *v) {
 #endif
 static gboolean key(GtkEventControllerKey *ctrl, guint key, guint code, GdkModifierType state,
                     Preview *v) {
+    if (v->loaded && v->kind == PDF && v->pdf->key(v->view, key, state)) return TRUE;
     if (key == GDK_KEY_Escape) {
         preview_close(v->pane);
-        return TRUE;
-    }
-    if (v->loaded && v->kind == PDF) {
-        GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->view));
-        double pos = gtk_adjustment_get_value(y), step = gtk_adjustment_get_step_increment(y);
-        double page = gtk_adjustment_get_page_increment(y);
-        switch (key) {
-        case GDK_KEY_Home: pos = 0; break;
-        case GDK_KEY_End: pos = gtk_adjustment_get_upper(y); break;
-        case GDK_KEY_Up: pos -= step; break;
-        case GDK_KEY_Down: pos += step; break;
-        case GDK_KEY_Page_Up: pos -= page; break;
-        case GDK_KEY_Page_Down: pos += page; break;
-        default: return FALSE;
-        }
-        gtk_adjustment_set_value(y, pos);
         return TRUE;
     }
     return media_key(v, key, state);
@@ -571,9 +556,9 @@ static gboolean load(Preview *v, GError **error) {
         if (v->image.animation || MAX(v->image.width, v->image.height) <= texture_edge(v->image.texture))
             g_clear_pointer(&v->bytes, g_bytes_unref);
     } else if (v->kind == PDF) {
-        v->image.texture = pdf_open(&v->pdf, v->path, v->bytes, v->decode_width, v->stop, error);
+        gboolean ok = pdf_open(v, error);
         g_clear_pointer(&v->bytes, g_bytes_unref);
-        if (!v->image.texture) return FALSE;
+        return ok;
     }
     return TRUE;
 }
@@ -601,7 +586,7 @@ static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
     v->loaded = TRUE;
     if (*v->session.alias) gtk_label_set_text(GTK_LABEL(v->subtitle), session_host(&v->session));
     if (v->kind == PDF) {
-        preview_replace(v, pdf_reader(v));
+        preview_replace(v, v->pdf->reader(v->document, v->controls));
     } else if (v->kind == IMAGE || v->kind == AUDIO || v->kind == VIDEO)
         preview_media(v);
     else {
@@ -645,9 +630,6 @@ void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean
     v->local = local;
     g_object_get(p->surface, "pwd", &v->pwd, NULL);
     anchor_panels(v);
-    if (kind == PDF)
-        v->decode_width =
-            MIN(PDF_MAX_EDGE, (guint)v->compact.width * gtk_widget_get_scale_factor(p->render));
     if (explicit_link) build(v);
     g_autoptr(GTask) task = g_task_new(NULL, v->stop, loaded, preview_ref(v));
     g_task_set_task_data(task, v, NULL);

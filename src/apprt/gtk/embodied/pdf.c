@@ -1,270 +1,161 @@
-// A viewport-sized GTK surface. Even a very long document has one widget
-// and one outstanding decoder request. Only visible pages enter the scene.
-#include "preview.h"
-#include <math.h>
+// Papers' GTK API is unstable. Keep it private to this on-demand module.
+#define I_KNOW_THE_PAPERS_LIBS_ARE_UNSTABLE_AND_HAVE_TALKED_WITH_THE_AUTHORS
+#include "pdf.h"
+#include <gmodule.h>
+#include <papers-view.h>
 
-enum { GAP = 12, MAX_WIDTH = 880 };
 typedef struct {
-    GtkWidget parent;
-    GtkAdjustment *x, *y;
-    GtkScrollablePolicy horizontal, vertical;
-    GtkWidget *previous, *number, *next;
-    GCancellable *stop;
-    Pdf pdf;
-    GHashTable *textures;
-    double width, estimate, *corrections;
-    guint current, first, last, pending, pixels;
-    gboolean failed;
-} PdfView;
-typedef GtkWidgetClass PdfViewClass;
-G_DEFINE_TYPE_WITH_CODE(PdfView, pdf_view, GTK_TYPE_WIDGET,
-                        G_IMPLEMENT_INTERFACE(GTK_TYPE_SCROLLABLE, NULL))
+    PpsView *view;
+    PpsDocumentModel *model;
+    GtkWidget *back, *page, *next, *minus, *plus;
+    int pages;
+} Reader;
 
-// Unseen pages use the cover's aspect ratio. A Fenwick tree of differences
-// lets us correct mixed paper sizes without scanning or loading other pages.
-// Page numbers are one-based. The gap above a page belongs to that page.
-static double offset(PdfView *v, guint page) {
-    double units = (page - 1) * v->estimate;
-    for (guint i = page - 1; i; i &= i - 1) units += v->corrections[i];
-    return units * v->width + (page - 1) * GAP;
-}
-
-static guint page_at(PdfView *v, double y) {
-    guint lo = 1, hi = v->pdf.pages;
-    while (lo < hi) {
-        guint mid = lo + (hi - lo + 1) / 2;
-        if (offset(v, mid) <= y)
-            lo = mid;
-        else
-            hi = mid - 1;
+static GObject *open_pdf(int fd, GCancellable *stop, GError **error) {
+    // The Papers backend registry is process-global and not thread-safe.
+    static GMutex lock;
+    static gboolean initialized, ready;
+    g_autoptr(GMutexLocker) guard = g_mutex_locker_new(&lock);
+    if (g_cancellable_set_error_if_cancelled(stop, error)) return NULL;
+    if (!initialized) {
+        ready = pps_init();
+        initialized = TRUE;
     }
-    return lo;
-}
-
-static double aspect(GdkTexture *texture) {
-    return CLAMP((double)gdk_texture_get_height(texture) / gdk_texture_get_width(texture), .25, 4.);
-}
-
-static void update(PdfView *v);
-static void layout(PdfView *v, int width, int height, guint page, double ratio) {
-    // Keep the top of the viewport anchored when expanding or learning
-    // the size of an earlier page. Keep End pinned to the document bottom.
-    double y = gtk_adjustment_get_value(v->y);
-    gboolean end = y > 0 && y + gtk_adjustment_get_page_size(v->y) >=
-                                gtk_adjustment_get_upper(v->y) - .5;
-    guint anchor = page_at(v, y);
-    double fraction = (y - offset(v, anchor)) / (offset(v, anchor + 1) - offset(v, anchor));
-    if (page) {
-        double delta = ratio - (offset(v, page + 1) - offset(v, page) - GAP) / v->width;
-        for (guint i = page; i <= v->pdf.pages; i += i & -i) v->corrections[i] += delta;
+    if (!ready) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "No Papers PDF backend");
+        return NULL;
     }
-    v->width = CLAMP(width - 2 * GAP, 1, MAX_WIDTH);
-    double total = MAX(height, offset(v, v->pdf.pages + 1) + GAP);
-    double start = offset(v, anchor);
-    y = end ? total - height : start + fraction * (offset(v, anchor + 1) - start);
-    gtk_adjustment_configure(v->y, y, 0, total, 44, height * .9, height);
-    update(v);
-}
-
-static void allocate(GtkWidget *widget, int width, int height, int baseline) {
-    PdfView *v = (PdfView *)widget;
-    gtk_adjustment_configure(v->x, 0, 0, width, 0, width, width);
-    layout(v, width, height, 0, 0);
-}
-
-static void snapshot(GtkWidget *widget, GtkSnapshot *snapshot) {
-    PdfView *v = (PdfView *)widget;
-    int width = gtk_widget_get_width(widget), height = gtk_widget_get_height(widget);
-    double y = gtk_adjustment_get_value(v->y);
-    gtk_snapshot_append_color(snapshot, &(GdkRGBA){0, 0, 0, .09},
-                              &GRAPHENE_RECT_INIT(0, 0, width, height));
-    for (guint i = v->first; i && i <= v->last; i++) {
-        GdkTexture *texture = g_hash_table_lookup(v->textures, GUINT_TO_POINTER(i));
-        double top = offset(v, i) + GAP;
-        double w = v->width, h = offset(v, i + 1) - top;
-        if (texture) {
-            double tw = gdk_texture_get_width(texture), th = gdk_texture_get_height(texture);
-            double scale = MIN(w / tw, h / th);
-            w = tw * scale;
-            top += (h - th * scale) / 2;
-            h = th * scale;
-        }
-        graphene_rect_t rect = GRAPHENE_RECT_INIT(round((width - w) / 2), round(top - y),
-                                                  round(w), round(h));
-        if (texture)
-            gtk_snapshot_append_texture(snapshot, texture, &rect);
-        else
-            gtk_snapshot_append_color(snapshot, &(GdkRGBA){1, 1, 1, .8}, &rect);
+    g_autoptr(PpsJob) job = pps_job_load_new();
+    if (!pps_job_load_set_fd(PPS_JOB_LOAD(job), fd, "application/pdf", error)) return NULL;
+    pps_job_run(job);
+    if (!pps_job_is_succeeded(job, error)) return NULL;
+    PpsDocument *doc = pps_job_load_get_loaded_document(PPS_JOB_LOAD(job));
+    if (!doc || pps_document_get_n_pages(doc) < 1 || !pps_document_check_dimensions(doc)) {
+        g_clear_object(&doc);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Invalid PDF page dimensions");
+        return NULL;
     }
+    return G_OBJECT(doc);
 }
 
-static void render(GTask *task, gpointer source, gpointer data, GCancellable *stop) {
-    PdfView *v = source;
-    g_autoptr(GError) error = NULL;
-    GdkTexture *texture = pdf_render(&v->pdf, v->pending, v->pixels, stop, &error);
-    if (texture)
-        g_task_return_pointer(task, texture, g_object_unref);
-    else
-        g_task_return_error(task, g_steal_pointer(&error));
+static void update(PpsDocumentModel *model, GParamSpec *property, Reader *r) {
+    int page = pps_document_model_get_page(model) + 1;
+    g_autofree char *label = g_strdup_printf("Page %d of %d", page, r->pages);
+    gtk_label_set_text(GTK_LABEL(r->page), label);
+    gtk_widget_set_sensitive(r->back, page > 1);
+    gtk_widget_set_sensitive(r->next, page < r->pages);
+    gtk_widget_set_sensitive(r->minus, pps_view_can_zoom_out(r->view));
+    gtk_widget_set_sensitive(r->plus, pps_view_can_zoom_in(r->view));
 }
 
-static void ready(GObject *obj, GAsyncResult *res, gpointer data) {
-    PdfView *v = (PdfView *)obj;
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GdkTexture) texture = g_task_propagate_pointer(G_TASK(res), &error);
-    guint page = v->pending;
-    v->pending = 0;
-    if (g_cancellable_is_cancelled(v->stop)) return;
-    if (!texture) {
-        v->failed = TRUE;
-        gtk_label_set_text(GTK_LABEL(v->number), error->message);
-        return;
-    }
-    if (page + 1 >= v->first && page <= v->last + 1) {
-        double ratio = aspect(texture);
-        g_hash_table_replace(v->textures, GUINT_TO_POINTER(page), g_steal_pointer(&texture));
-        // Subpixel differences from raster rounding must not interrupt a fling.
-        double h = offset(v, page + 1) - offset(v, page) - GAP;
-        if (fabs(ratio * v->width - h) > 1) {
-            GtkWidget *view = GTK_WIDGET(v);
-            layout(v, gtk_widget_get_width(view), gtk_widget_get_height(view), page, ratio);
-            return;
+static void zoom_in(Reader *r) {
+    pps_document_model_set_sizing_mode(r->model, PPS_SIZING_FREE);
+    pps_view_zoom_in(r->view);
+}
+static void zoom_out(Reader *r) {
+    pps_document_model_set_sizing_mode(r->model, PPS_SIZING_FREE);
+    pps_view_zoom_out(r->view);
+}
+static void fit(Reader *r) {
+    pps_document_model_set_sizing_mode(r->model, PPS_SIZING_FIT_WIDTH);
+}
+
+static gboolean key(GtkWidget *scroll, guint key, GdkModifierType state) {
+    Reader *r = g_object_get_data(G_OBJECT(scroll), "reader");
+    if (state & GDK_CONTROL_MASK) {
+        switch (gdk_keyval_to_lower(key)) {
+        case GDK_KEY_plus:
+        case GDK_KEY_equal:
+        case GDK_KEY_KP_Add: zoom_in(r); return TRUE;
+        case GDK_KEY_minus:
+        case GDK_KEY_KP_Subtract: zoom_out(r); return TRUE;
+        case GDK_KEY_0:
+        case GDK_KEY_KP_0: fit(r); return TRUE;
+        case GDK_KEY_a: pps_view_select_all(r->view); return TRUE;
+        case GDK_KEY_c:
+            if (pps_view_has_selection(r->view)) pps_view_copy(r->view);
+            return TRUE;
         }
     }
-    update(v);
-}
-
-static gboolean request(PdfView *v, guint page, gboolean refine) {
-    GdkTexture *texture = g_hash_table_lookup(v->textures, GUINT_TO_POINTER(page));
-    if (texture && !refine) return FALSE;
-    guint width = v->width * gtk_widget_get_scale_factor(GTK_WIDGET(v));
-    if (texture && ((guint)gdk_texture_get_width(texture) >= width ||
-                    texture_edge(texture) >= PDF_MAX_EDGE))
-        return FALSE;
-    v->pending = page;
-    v->pixels = MIN(width, PDF_MAX_EDGE);
-    g_autoptr(GTask) task = g_task_new(v, v->stop, ready, NULL);
-    g_task_run_in_thread(task, render);
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+    double pos = gtk_adjustment_get_value(y);
+    switch (key) {
+    case GDK_KEY_Home: pos = 0; break;
+    case GDK_KEY_End: pos = gtk_adjustment_get_upper(y); break;
+    case GDK_KEY_Up: pos -= gtk_adjustment_get_step_increment(y); break;
+    case GDK_KEY_Down: pos += gtk_adjustment_get_step_increment(y); break;
+    case GDK_KEY_Page_Up: pos -= gtk_adjustment_get_page_increment(y); break;
+    case GDK_KEY_Page_Down: pos += gtk_adjustment_get_page_increment(y); break;
+    default: return FALSE;
+    }
+    gtk_adjustment_set_value(y, pos);
     return TRUE;
 }
 
-static void update(PdfView *v) {
-    if (!v->width || g_cancellable_is_cancelled(v->stop)) return;
-    double y = gtk_adjustment_get_value(v->y), height = gtk_adjustment_get_page_size(v->y);
-    v->first = page_at(v, y);
-    v->last = page_at(v, y + height);
-    guint page = page_at(v, y + MIN(height / 2, v->width / 4));
-    if (y > 0 && y + height >= gtk_adjustment_get_upper(v->y) - .5) page = v->pdf.pages;
-    if (page != v->current && !v->failed) {
-        v->current = page;
-        char text[48];
-        g_snprintf(text, sizeof text, "Page %u of %u", page, v->pdf.pages);
-        gtk_label_set_text(GTK_LABEL(v->number), text);
-        // Disabling a focused button would leave the card without a key target.
-        if ((page == 1 && gtk_widget_has_focus(v->previous)) ||
-            (page == v->pdf.pages && gtk_widget_has_focus(v->next)))
-            gtk_widget_grab_focus(GTK_WIDGET(v));
-        gtk_widget_set_sensitive(v->previous, page > 1);
-        gtk_widget_set_sensitive(v->next, page < v->pdf.pages);
-    }
-    gtk_widget_queue_draw(GTK_WIDGET(v));
-    GHashTableIter it;
-    gpointer key;
-    g_hash_table_iter_init(&it, v->textures);
-    while (g_hash_table_iter_next(&it, &key, NULL)) {
-        guint i = GPOINTER_TO_UINT(key);
-        if (i + 1 < v->first || i > v->last + 1) g_hash_table_iter_remove(&it);
-    }
-    // Re-evaluate the latest viewport after each completion. A fling or
-    // scrollbar jump cannot build up a queue of obsolete page requests.
-    if (v->pending || v->failed) return;
-    for (guint i = v->first; i <= v->last; i++)
-        if (request(v, i, FALSE)) return;
-    for (guint i = v->first; i <= v->last; i++)
-        if (request(v, i, TRUE)) return;
-    if (v->last < v->pdf.pages && request(v, v->last + 1, FALSE)) return;
-    if (v->first > 1) request(v, v->first - 1, FALSE);
+static void external_link(PpsView *view, PpsLinkAction *action) {
+    if (pps_link_action_get_action_type(action) != PPS_LINK_ACTION_TYPE_EXTERNAL_URI) return;
+    const char *uri = pps_link_action_get_uri(action);
+    if (!uri || (g_ascii_strncasecmp(uri, "https://", 8) && g_ascii_strncasecmp(uri, "http://", 7)))
+        return;
+    g_autoptr(GtkUriLauncher) launcher = gtk_uri_launcher_new(uri);
+    gtk_uri_launcher_launch(launcher, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(view))), NULL, NULL, NULL);
 }
 
-static void turn(PdfView *v, GtkWidget *button) {
-    guint page = button == v->next ? v->current + 1 : v->current - 1;
-    if (page && page <= v->pdf.pages) gtk_adjustment_set_value(v->y, offset(v, page));
+static GtkWidget *button(GtkWidget *box, const char *icon, const char *label, GCallback cb, gpointer data) {
+    GtkWidget *b = gtk_button_new_from_icon_name(icon);
+    gtk_widget_set_tooltip_text(b, label);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(b), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    gtk_widget_add_css_class(b, "flat");
+    gtk_widget_set_focus_on_click(b, FALSE);
+    g_signal_connect_swapped(b, "clicked", cb, data);
+    gtk_box_append(GTK_BOX(box), b);
+    return b;
 }
 
-enum { HADJ = 1, VADJ, HPOLICY, VPOLICY };
-static void set_property(GObject *obj, guint id, const GValue *value, GParamSpec *spec) {
-    PdfView *v = (PdfView *)obj;
-    switch (id) {
-    case HADJ:
-    case VADJ: {
-        GtkAdjustment **slot = id == HADJ ? &v->x : &v->y;
-        if (*slot) g_signal_handlers_disconnect_by_data(*slot, v);
-        GtkAdjustment *a = g_value_get_object(value);
-        if (!a) a = gtk_adjustment_new(0, 0, 0, 0, 0, 0);
-        g_object_ref_sink(a);
-        g_clear_object(slot);
-        *slot = a;
-        if (id == VADJ) g_signal_connect_swapped(a, "value-changed", G_CALLBACK(update), v);
-        break;
+static GtkWidget *reader(GObject *document, GtkWidget *controls) {
+    Reader *r = g_new0(Reader, 1);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    g_object_set_data_full(G_OBJECT(scroll), "reader", r, g_free);
+    // Papers expects an annotation context even for pointer motion. Keep
+    // it empty in this read-only preview. Linking it to the live document
+    // would start a separate annotation scan of every page on open.
+    static PpsAnnotationModel *annotation;
+    static PpsAnnotationsContext *empty;
+    if (!empty) {
+        annotation = pps_annotation_model_new();
+        static PpsDocumentModel *blank;
+        blank = g_object_new(PPS_TYPE_DOCUMENT_MODEL, "annotation-model", annotation, NULL);
+        empty = pps_annotations_context_new(blank, NULL);
     }
-    case HPOLICY: v->horizontal = g_value_get_enum(value); break;
-    case VPOLICY: v->vertical = g_value_get_enum(value); break;
-    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, id, spec);
-    }
-}
-static void get_property(GObject *obj, guint id, GValue *value, GParamSpec *spec) {
-    PdfView *v = (PdfView *)obj;
-    switch (id) {
-    case HADJ: g_value_set_object(value, v->x); break;
-    case VADJ: g_value_set_object(value, v->y); break;
-    case HPOLICY: g_value_set_enum(value, v->horizontal); break;
-    case VPOLICY: g_value_set_enum(value, v->vertical); break;
-    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, id, spec);
-    }
+    g_autoptr(PpsDocumentModel) model =
+        g_object_new(PPS_TYPE_DOCUMENT_MODEL, "annotation-model", annotation, NULL);
+    r->model = model;
+    r->view = pps_view_new();
+    r->pages = pps_document_get_n_pages(PPS_DOCUMENT(document));
+    pps_view_set_page_cache_size(r->view, 48 * 1024 * 1024);
+    pps_view_set_annotations_context(r->view, empty);
+    pps_view_set_model(r->view, model);
+    pps_document_model_set_continuous(model, TRUE);
+    pps_document_model_set_page_layout(model, PPS_PAGE_LAYOUT_SINGLE);
+    fit(r);
+    pps_document_model_set_document(model, PPS_DOCUMENT(document));
+    g_signal_connect(r->view, "external-link", G_CALLBACK(external_link), NULL);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(r->view));
+    gtk_widget_set_vexpand(scroll, TRUE);
+
+    r->back = button(controls, "go-previous-symbolic", "Previous page",
+                     G_CALLBACK(pps_view_previous_page), r->view);
+    r->page = gtk_label_new(NULL);
+    gtk_box_append(GTK_BOX(controls), r->page);
+    r->next = button(controls, "go-next-symbolic", "Next page", G_CALLBACK(pps_view_next_page), r->view);
+    gtk_box_append(GTK_BOX(controls), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+    r->minus = button(controls, "zoom-out-symbolic", "Zoom out", G_CALLBACK(zoom_out), r);
+    button(controls, "zoom-fit-best-symbolic", "Fit width", G_CALLBACK(fit), r);
+    r->plus = button(controls, "zoom-in-symbolic", "Zoom in", G_CALLBACK(zoom_in), r);
+    g_signal_connect(model, "notify::page", G_CALLBACK(update), r);
+    g_signal_connect(model, "notify::scale", G_CALLBACK(update), r);
+    update(model, NULL, r);
+    return scroll;
 }
 
-static void dispose(GObject *obj) {
-    PdfView *v = (PdfView *)obj;
-    if (v->y) g_signal_handlers_disconnect_by_data(v->y, v);
-    g_clear_object(&v->x);
-    g_clear_object(&v->y);
-    g_clear_pointer(&v->corrections, g_free);
-    g_clear_pointer(&v->textures, g_hash_table_unref);
-    pdf_close(&v->pdf, v->stop);
-    g_clear_object(&v->stop);
-    G_OBJECT_CLASS(pdf_view_parent_class)->dispose(obj);
-}
-static void pdf_view_class_init(PdfViewClass *klass) {
-    GObjectClass *obj = G_OBJECT_CLASS(klass);
-    obj->dispose = dispose;
-    obj->set_property = set_property;
-    obj->get_property = get_property;
-    g_object_class_override_property(obj, HADJ, "hadjustment");
-    g_object_class_override_property(obj, VADJ, "vadjustment");
-    g_object_class_override_property(obj, HPOLICY, "hscroll-policy");
-    g_object_class_override_property(obj, VPOLICY, "vscroll-policy");
-    klass->size_allocate = allocate;
-    klass->snapshot = snapshot;
-    gtk_widget_class_set_accessible_role(klass, GTK_ACCESSIBLE_ROLE_DOCUMENT);
-}
-static void pdf_view_init(PdfView *v) {
-    gtk_widget_set_focusable(GTK_WIDGET(v), TRUE);
-    gtk_widget_set_overflow(GTK_WIDGET(v), GTK_OVERFLOW_HIDDEN);
-}
-
-GtkWidget *pdf_reader(Preview *preview) {
-    PdfView *v = g_object_new(pdf_view_get_type(), NULL);
-    v->stop = g_object_ref(preview->stop);
-    v->pdf = preview->pdf;
-    preview->pdf = (Pdf){0};
-    v->corrections = g_new0(double, v->pdf.pages + 1);
-    v->estimate = aspect(preview->image.texture);
-    v->textures = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
-    g_hash_table_insert(v->textures, GUINT_TO_POINTER(1), g_steal_pointer(&preview->image.texture));
-    GtkWidget *bar = preview->controls;
-    v->previous = icon_button(bar, "go-previous-symbolic", "Previous page", G_CALLBACK(turn), v);
-    v->number = gtk_label_new("");
-    gtk_box_append(GTK_BOX(bar), v->number);
-    v->next = icon_button(bar, "go-next-symbolic", "Next page", G_CALLBACK(turn), v);
-    return scroller(GTK_WIDGET(v));
-}
+G_MODULE_EXPORT const PdfModule embodied_pdf = {open_pdf, reader, key};

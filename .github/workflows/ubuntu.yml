@@ -42,6 +42,8 @@ jobs:
             --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env="TMPDIR=$TMPDIR" \
             --filesystem="$TMPDIR" --build-dir="$src" "$TMPDIR/sdk" bash test/ubuntu/native.sh
           test -x "$TMPDIR/app/files/libexec/embodied-decoder"
+          test -s "$TMPDIR/app/files/libexec/libembodied-pdf.so"
+          test -s "$TMPDIR/app/files/lib/papers/6/backends/libpdfdocument.so"
           cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf "$TMPDIR/app/files/share/ghostty/fonts/NotoSansSC.ttf"
           test -s "$TMPDIR/app/files/share/ghostty/fonts/OFL.txt"
           test -z "$(find "$TMPDIR/app/files" -name '*.py' -print -quit)"
@@ -78,7 +80,7 @@ jobs:
             libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
             libxml2-dev libxml2-utils libbz2-dev python3-gi gir1.2-adw-1 \
             libjson-glib-dev libsoup-3.0-dev libglycin-gtk4-2-dev libgstreamer-plugins-base1.0-dev \
-            libpoppler-glib-dev libturbojpeg0-dev \
+            libpoppler-glib-dev libturbojpeg0-dev libexempi-dev appstream patch \
             dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 openssh-server tmux \
             xvfb xauth xdotool x11-utils imagemagick desktop-file-utils libgl1-mesa-dri
           sudo install -d -m 755 /run/sshd
@@ -97,6 +99,7 @@ jobs:
           export PKG_CONFIG_PATH="$native/lib/pkgconfig"
           xvfb-run -a env GTK_A11Y=none LD_LIBRARY_PATH=/usr/lib/embodied-terminal/lib bash test/ubuntu/native.sh
           test -x /usr/lib/embodied-terminal/libexec/embodied-decoder
+          test -s /usr/lib/embodied-terminal/libexec/libembodied-pdf.so
           cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf /usr/lib/embodied-terminal/share/ghostty/fonts/NotoSansSC.ttf
           test -s /usr/lib/embodied-terminal/share/ghostty/fonts/OFL.txt
           test -z "$(find /usr/lib/embodied-terminal -name '*.py' -print -quit)"
