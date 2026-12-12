@@ -18,13 +18,13 @@ Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
 ```sh
-sudo apt install build-essential curl pkg-config meson ninja-build gettext patchelf flex bison \
-  libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libmd4c-dev \
+sudo apt install build-essential curl pkg-config cmake meson ninja-build gettext patchelf flex bison \
+  libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
   libxml2-dev libxml2-utils libbz2-dev python3-dev python-gi-dev gir1.2-adw-1
 dist/linux/build-deb.sh
 ```
 
-The script verifies and builds Blueprint 0.20.4 and Lasem in its output directory. Only the private Lasem shared library ships in the package. The last line reports the path to the resulting `.deb`.
+The script verifies and builds Blueprint 0.20.4, MD4C 0.6 and Lasem in its output directory. MD4C and Lasem ship as private libraries. Ubuntu’s MD4C 0.5.2 shifts Markdown table cells when the first column is empty. The last line reports the path to the resulting `.deb`.
 
 ### Flatpak
 
@@ -54,7 +54,7 @@ The Flatpak has read access to your home directory, device access for terminals 
 
 ## Preview implementation
 
-GtkSourceView displays text and code. MD4C parses Markdown into GTK text ranges, and Lasem renders a subset of TeX as textures. Unsupported formulas can remain as source. Syntax highlighting is capped at 32 KiB per code block. The Markdown renderer accepts explicit HTTP(S) links, ignores remote images, and treats HTML as text. Only an explicit link activation in the expanded window calls the desktop URI launcher. No browser engine or JavaScript runtime is needed for preview.
+GtkTextView displays plain text. GtkSourceView handles source files and syntax highlighting in Markdown code blocks. Only expanded source previews show line numbers. MD4C parses Markdown into GTK text ranges, and Lasem renders a subset of TeX as textures. Unsupported formulas can remain as source. Syntax highlighting is capped at 32 KiB per code block. The Markdown renderer accepts explicit HTTP(S) links, ignores remote images, and treats HTML as text. Only an explicit link activation in the expanded window calls the desktop URI launcher. No browser engine or JavaScript runtime is needed for preview.
 
 ## Performance review
 
@@ -64,9 +64,22 @@ The first Linux port (26 commits from `b4a63ef44` through `0c2dbb438`) added avo
 | --- | --- | --- |
 | Flatpak host launches in 6 idle seconds, one pane | 6, 6, 6 | 0, 0, 0 |
 | Same check with four panes | 23, 24, 24 | 0, 0, 0 |
-| PSS increase after previewing a 26-byte text file for 5 seconds, single sample | 164.62 MiB | 22.03 MiB |
 
 The SSH wrapper publishes a session registration. GTK watches that directory. A direct SSH invocation can be identified on entry into raw mode using the existing terminal mode notification. Other raw-mode programs may also cause one local process lookup. Transfers still verify the foreground process before trusting a destination.
+
+For a 26-byte file, the first WebKit and GtkSourceView implementations increased proportional set size (PSS) by 164.62 MiB and 22.03 MiB respectively in single trials. These figures include the clipboard operation, UI activity and shared memory accounting. They do not predict the cost of each additional preview.
+
+With clipboard notifications disabled, the following runs used one fresh process per case. Each row shows the change from that process's own idle PSS. The first sample was taken after five seconds. Later opens used shorter intervals. The control copied an unrecognized string through the same OSC 52 path.
+
+| Action | First open | Tenth open | Six seconds after closing |
+| --- | --- | --- | --- |
+| Copy only | +6.31 MiB | +1.60 MiB | +1.60 MiB |
+| Earlier GtkSourceView text preview | +15.08 MiB | +12.68 MiB | +10.77 MiB |
+| Current GtkTextView text preview | +7.18 MiB | +6.05 MiB | +8.09 MiB |
+
+The variation warrants more samples before attributing an exact cost to a widget. Separately, an isolated GTK harness called the application's Python initializer after initializing libadwaita. Across three fresh processes, the median increase was 21.16 MiB PSS and 12.87 MiB private dirty memory. This includes CPython, the GTK bindings and pane imports. It occurs once per application process before the first preview.
+
+Startup and slow frames still need investigation. In five launches after warmup the baseline and native Markdown builds had median first frames of 2.73 s and 5.41 s. In 90 keystrokes per build, the 95th percentile time from key injection to a changed pixel was 22.71 ms and 25.89 ms. Both had outliers over 900 ms under software rendering.
 
 ### Remaining work
 
