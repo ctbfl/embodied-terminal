@@ -121,6 +121,9 @@ pub const Message = union(enum) {
     /// unless the surface exits.
     password_input: bool,
 
+    /// The PTY is ready or an interactive client entered or left raw mode.
+    tty_state: enum { ready, raw, normal },
+
     /// A terminal color was changed using OSC sequences.
     color_change: terminal.osc.color.ColoredTarget,
 

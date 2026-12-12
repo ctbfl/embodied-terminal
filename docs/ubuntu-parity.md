@@ -38,6 +38,8 @@ The Flatpak has read access to your home directory, device access for terminals 
 
 With the default settings, Bash, Zsh, Fish and Nushell load the integration automatically. In Elvish, run `use ghostty-integration` before connecting. The SSH wrapper registers the connection so previews and uploads can reuse it. Running `/usr/bin/ssh` directly bypasses that step. The pane can still show the host name even when transfers are unavailable.
 
+GTK watches each pane's private registration directory. The wrapper checks its foreground process group before publishing the badge. Removing the registration clears it. For clients that bypass the wrapper, entering raw mode can trigger one local process lookup. Other raw-mode applications can trigger that lookup too. No periodic host command runs to maintain the badge. Transfers independently verify the foreground job and session ID.
+
 ### Optional settings
 
 The release reads `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`. The context menu saves preview preferences under `config/embodied-terminal/` in the same app directory. These example bindings are optional.
@@ -71,7 +73,7 @@ The same interface provides `Perform(pane, operation, value)` with three strings
 The Ubuntu workflow in `.github/workflows/ubuntu.yml` builds and tests against the pinned SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
 
 ```sh
-sudo apt install openssh-server tmux at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
+sudo apt install openssh-server tmux dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
   python3-gi python3-markdown xvfb xauth xdotool x11-utils imagemagick
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-desktop"
 mkdir -p "$out"
@@ -80,10 +82,10 @@ app=$(flatpak info --user --show-location dev.embodied.terminal//stable)
 /usr/bin/python3 -B test/ubuntu/preview.py
 /usr/bin/python3 -B test/ubuntu/ssh.py "$app/files/share/ghostty/host/ghostty" "$out"
 GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
-  /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$out"
+  dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$out"
 ```
 
-The SSH tests start disposable servers on loopback with temporary keys. The desktop test uses a private X server, sends real mouse and keyboard events, checks accessibility labels, compares uploaded bytes and saves screenshots in the output directory. It requires the specified display size and English interface. The inventory below records the starting point and the broader manual test matrix.
+The SSH tests start disposable servers on loopback with temporary keys. The desktop test uses a private X server, sends real mouse and keyboard events, checks accessibility labels, compares uploaded bytes and saves screenshots in the output directory. Use a private session bus so unrelated applications cannot skew the idle checks. These check Flatpak host command counts using only message headers. The test requires the specified display size and English interface. The inventory below records the starting point and the broader manual test matrix.
 
 If you test a separate Flatpak installation, start its own session bus with a private `XDG_RUNTIME_DIR` and set `FLATPAK_USER_DIR` before starting that bus. The Flatpak portal needs to see the same installation as the terminal to launch the image decoder.
 

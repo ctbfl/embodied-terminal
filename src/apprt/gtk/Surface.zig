@@ -38,6 +38,10 @@ pub fn close(self: *Self, process_active: bool) void {
     self.surface.close();
 }
 
+pub fn ttyState(self: *Self, state: @FieldType(apprt.surface.Message, "tty_state")) void {
+    self.surface.ttyState(state);
+}
+
 pub fn cgroup(self: *Self) ?[]const u8 {
     return self.surface.cgroupPath();
 }

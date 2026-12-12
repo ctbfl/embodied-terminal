@@ -333,10 +333,19 @@ fn registerDestination(
         else => return null,
     };
     const path = alloc.print("{s}/{d}", .{ directory, std.c.getpid() }) catch return null;
+    // A background wrapper may become foreground later. Keep its transfer
+    // registration, but do not let it replace the current pane's badge.
+    const badge = if (builtin.os.tag == .linux) badge: {
+        const linux = std.os.linux;
+        var fg: linux.pid_t = undefined;
+        if (linux.tcgetpgrp(0, &fg) != 0 or fg <= 0 or
+            linux.getpgid(0) != @as(usize, @intCast(fg))) break :badge "";
+        break :badge host;
+    } else host;
     const data = if (managed) |m|
-        alloc.print("{s}\n{s}\n{s}\n{s}", .{ host, preview_destination orelse "", id, m.relay_target orelse "" }) catch return null
+        alloc.print("{s}\n{s}\n{s}\n{s}", .{ badge, preview_destination orelse "", id, m.relay_target orelse "" }) catch return null
     else
-        alloc.print("{s}\n{s}\n{s}", .{ host, preview_destination orelse "", id }) catch return null;
+        alloc.print("{s}\n{s}\n{s}", .{ badge, preview_destination orelse "", id }) catch return null;
     std.Io.Dir.cwd().writeFile(global.io(), .{ .sub_path = path, .data = data }) catch return null;
     return path;
 }

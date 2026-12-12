@@ -178,6 +178,10 @@ pub fn threadEnter(
         }
     }
 
+    if (comptime builtin.os.tag == .linux and @hasDecl(apprt.Surface, "ttyState")) {
+        _ = td.surface_mailbox.push(.{ .tty_state = .ready }, .{ .forever = {} });
+    }
+
     // Start our termios timer. We don't support this on Windows.
     // Fundamentally, we could support this on Windows so we're just
     // waiting for someone to implement it.
@@ -360,6 +364,13 @@ fn termiosTimer(
     // If the mode changed, then we process it.
     if (!std.meta.eql(mode, exec.termios_mode)) mode_change: {
         log.debug("termios change mode={}", .{mode});
+        if (comptime builtin.os.tag == .linux and @hasDecl(apprt.Surface, "ttyState")) {
+            if (mode.raw != exec.termios_mode.raw) {
+                _ = td.surface_mailbox.push(.{
+                    .tty_state = if (mode.raw) .raw else .normal,
+                }, .{ .forever = {} });
+            }
+        }
         exec.termios_mode = mode;
 
         // We assume we're in some sort of password input if we're

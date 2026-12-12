@@ -94,6 +94,17 @@ def copy(text):
     wait(lambda: clipboard().strip() == text, "OSC 52 clipboard")
 
 
+def check_idle():
+    # The private test bus carries Flatpak's host launches. Profile message
+    # headers only. Allow two full ticks of the old per-pane timer.
+    result = subprocess.run([
+        "timeout", "2.5", "stdbuf", "-oL", "dbus-monitor", "--session", "--profile",
+        "type='method_call',interface='org.freedesktop.Flatpak.Development',member='HostCommand'",
+    ], stdout=subprocess.PIPE, text=True)
+    assert result.returncode == 124 and "NameAcquired" in result.stdout, result
+    assert "HostCommand" not in result.stdout, result.stdout
+
+
 def exercise(out, fixture):
     desktop = Atspi.get_desktop(0)
     app = wait(lambda: next((a for i in range(desktop.get_child_count())
@@ -146,6 +157,7 @@ def exercise(out, fixture):
     time.sleep(0.6)
     assert marker("echo $TERM") == "xterm-256color"
     assert marker("type -t ssh") == "function", "Host shell integration missing"
+    check_idle()
     hints = subprocess.check_output(["xprop", "-id", window, "WM_NORMAL_HINTS"], text=True)
     assert "resize increment" in hints, hints
     xdo("key", "ctrl+F2")
@@ -215,6 +227,7 @@ def exercise(out, fixture):
     count(2)
     click(1)
     pid = marker("echo $$")
+    check_idle()
     click(1, True)
     xdo("type", "  temporary  ")
     xdo("key", "Return")
@@ -252,6 +265,8 @@ def exercise(out, fixture):
         shown("robot")
         time.sleep(1)
         assert marker(f"cd {shlex.quote(str(remote))} && pwd") == str(remote)
+        check_idle()
+        shown("robot")
         copy("remote.txt")
         shown("remote.txt")
         time.sleep(1)
@@ -291,6 +306,14 @@ def exercise(out, fixture):
         shell("exit")
         wait(lambda: not find("robot"), "disconnect")
         print("Verified upload bytes, copied path, remote image preview and disconnect")
+
+        shell(f"/usr/bin/ssh -F {shlex.quote(str(config))} robot")
+        shown("robot")
+        check_idle()
+        shell("exit")
+        wait(lambda: not find("robot"), "direct SSH disconnect")
+        check_idle()
+        print("Verified direct SSH and idle local and remote panes without repeated host commands")
 
 
 def main():

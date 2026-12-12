@@ -638,8 +638,10 @@ pub const Surface = extern struct {
         ssh_session_dir: ?[:0]u8 = null,
         embodied: ?*anyopaque = null,
         preview_press: bool = false,
-        pane_machine_timer: ?c_uint = null,
-        pane_machine_query_pending: bool = false,
+        ssh_monitor: ?*gio.FileMonitor = null,
+        ssh_query: ?*gio.Subprocess = null,
+        ssh_registration: ?*gio.File = null,
+        ssh_read: ?*gio.File = null, // Borrowed from the pending GIO operation.
 
         /// The current focus state of the terminal based on the
         /// focus events.
@@ -1642,6 +1644,17 @@ pub const Surface = extern struct {
                 errdefer alloc.free(path);
                 if (glib.mkdtemp(path.ptr) == null) return error.SSHSessionDirectoryUnavailable;
                 priv.ssh_session_dir = path;
+                // Install the watch before the shell can publish a registration.
+                const dir = gio.File.newForPath(path.ptr);
+                defer dir.as(gobject.Object).unref();
+                var err: ?*glib.Error = null;
+                if (dir.monitorDirectory(.{}, null, &err)) |monitor| {
+                    priv.ssh_monitor = monitor;
+                    _ = gio.FileMonitor.signals.changed.connect(monitor, *Self, sshRegistrationChanged, self, .{});
+                } else if (err) |e| {
+                    defer e.free();
+                    log.warn("unable to monitor SSH registrations: {s}", .{e.f_message.?});
+                }
             }
             try env.put("GHOSTTY_SSH_SESSION_DIR", priv.ssh_session_dir.?);
         }
@@ -1928,7 +1941,12 @@ pub const Surface = extern struct {
         const priv = self.private();
 
         self.clearDesktopNotifications();
-        self.stopPaneMachineUpdates();
+        if (priv.ssh_monitor) |monitor| {
+            _ = monitor.cancel();
+            monitor.as(gobject.Object).unref();
+            priv.ssh_monitor = null;
+        }
+        self.clearSshSession();
         if (comptime builtin.os.tag == .linux) {
             if (priv.embodied) |pane| {
                 priv.embodied = null;
@@ -3638,10 +3656,6 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         self.updateMapped(true);
         self.updateOcclusion();
-        if (comptime builtin.os.tag == .linux) {
-            self.private().pane_machine_timer = glib.timeoutAddSeconds(1, queryPaneMachine, self);
-            _ = queryPaneMachine(self);
-        }
     }
 
     fn renderSurfaceUnmap(
@@ -3650,7 +3664,6 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         self.updateMapped(false);
         self.updateOcclusion();
-        self.stopPaneMachineUpdates();
     }
 
     fn updateMapped(self: *Self, mapped: bool) void {
@@ -3806,8 +3819,7 @@ pub const Surface = extern struct {
             if (global.resourcesDir().app()) |resources| {
                 const path = try alloc.dupeSentinel(u8, resources, 0);
                 defer alloc.free(path);
-                const tty = surface.getProcessInfo(.tty_name) orelse "";
-                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", tty, if (config.@"gtk-automation") automationRequest else null);
+                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", "", if (config.@"gtk-automation") automationRequest else null);
             }
         }
 
@@ -3899,11 +3911,99 @@ pub const Surface = extern struct {
         self.setTitleOverride(if (title.len == 0) null else title);
     }
 
-    fn stopPaneMachineUpdates(self: *Self) void {
+    fn cancelSshQuery(self: *Self) void {
+        if (self.private().ssh_query) |process| {
+            self.private().ssh_query = null;
+            process.forceExit();
+        }
+    }
+
+    fn clearSshSession(self: *Self) void {
+        self.cancelSshQuery();
+        self.private().ssh_read = null;
+        if (self.private().ssh_registration) |file| {
+            file.as(gobject.Object).unref();
+            self.private().ssh_registration = null;
+        }
+    }
+
+    fn sshRegistrationChanged(
+        _: *gio.FileMonitor,
+        file: *gio.File,
+        _: ?*gio.File,
+        event: gio.FileMonitorEvent,
+        self: *Self,
+    ) callconv(.c) void {
         const priv = self.private();
-        if (priv.pane_machine_timer) |timer| {
-            _ = glib.Source.remove(timer);
-            priv.pane_machine_timer = null;
+        if (event == .deleted) {
+            if (priv.ssh_read) |pending| {
+                if (pending.equal(file) != 0) priv.ssh_read = null;
+            }
+            const active = priv.ssh_registration orelse return;
+            if (active.equal(file) == 0) return;
+            self.clearSshSession();
+            self.setPaneMachine(glib.getHostName());
+            return;
+        }
+        if (event != .changes_done_hint) return;
+        const name = file.getBasename() orelse return;
+        defer glib.free(name);
+        const pid = std.fmt.parseInt(u32, std.mem.span(name), 10) catch return;
+        if (pid < 2) return;
+        // The wrapper publishes a registration before starting OpenSSH.
+        // Read only the first chunk, once, off the GTK thread.
+        priv.ssh_read = file;
+        file.loadPartialContentsAsync(null, stopReading, sshRegistrationRead, self.ref());
+    }
+
+    fn stopReading(_: [*:0]const u8, _: i64, _: ?*anyopaque) callconv(.c) c_int {
+        return 0;
+    }
+
+    fn sshRegistrationRead(object: ?*gobject.Object, result: *gio.AsyncResult, data: ?*anyopaque) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+        defer self.unref();
+        const file: *gio.File = @ptrCast(object orelse unreachable);
+        const current = self.private().ssh_read == file;
+        if (current) self.private().ssh_read = null;
+        var contents: [*]u8 = undefined;
+        var len: usize = 0;
+        var err: ?*glib.Error = null;
+        if (file.loadPartialContentsFinish(result, &contents, &len, null, &err) == 0) {
+            if (err) |e| {
+                defer e.free();
+                if (current and glib.Error.matches(e, gio.ioErrorQuark(), @backingInt(gio.IOErrorEnum.not_found)) == 0)
+                    log.warn("unable to read SSH registration: {s}", .{e.f_message.?});
+            }
+            return;
+        }
+        defer glib.free(contents);
+        if (!current or len > 1024) return;
+        const end = std.mem.indexOfScalar(u8, contents[0..len], '\n') orelse return;
+        const host = contents[0..end];
+        if (host.len == 0 or host.len > 253 or ssh_session.sshMachine(&.{host}) == null) return;
+        contents[end] = 0;
+        self.clearSshSession();
+        _ = file.as(gobject.Object).ref();
+        self.private().ssh_registration = file;
+        self.setPaneMachine(@ptrCast(contents));
+    }
+
+    pub fn ttyState(self: *Self, state: @FieldType(apprt.surface.Message, "tty_state")) void {
+        const priv = self.private();
+        switch (state) {
+            .ready => {
+                const surface = self.core() orelse return;
+                const tty = surface.getProcessInfo(.tty_name) orelse return;
+                _ = self.desktopEvent("tty", tty.ptr);
+            },
+            // A direct /usr/bin/ssh bypasses the shell wrapper. Inspect it
+            // once on entry to raw mode, using the existing termios event.
+            .raw => if (priv.ssh_registration == null and priv.ssh_read == null) self.queryPaneMachine(),
+            .normal => {
+                self.clearSshSession();
+                self.setPaneMachine(glib.getHostName());
+            },
         }
     }
 
@@ -3914,15 +4014,11 @@ pub const Surface = extern struct {
         label.as(gtk.Widget).setTooltipText(name);
     }
 
-    fn queryPaneMachine(data: ?*anyopaque) callconv(.c) c_int {
-        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+    fn queryPaneMachine(self: *Self) void {
         const priv = self.private();
-        if (priv.pane_machine_query_pending or self.windowSuspended()) return 1;
-        const surface = self.core() orelse return 1;
-        const tty = surface.getProcessInfo(.tty_name) orelse return 1;
-
-        // The I/O thread may not have allocated the PTY at attach time.
-        if (priv.embodied) |pane| _ = embodied_event(pane, "tty", tty.ptr, 0, 0);
+        if (priv.ssh_query != null) return;
+        const surface = self.core() orelse return;
+        const tty = surface.getProcessInfo(.tty_name) orelse return;
 
         // Inspect the foreground job on this PTY. Flatpak launches the shell
         // on the host, so its PID namespace cannot inspect the shell directly.
@@ -3947,13 +4043,11 @@ pub const Surface = extern struct {
                 defer e.free();
                 logWarnOnce("unable to check the pane's SSH process: {s}", .{e.f_message.?});
             }
-            priv.pane_machine_timer = null;
-            return 0;
+            return;
         };
         defer process.as(gobject.Object).unref();
-        priv.pane_machine_query_pending = true;
+        priv.ssh_query = process;
         process.communicateAsync(null, null, paneMachineQueried, self.ref());
-        return 1;
     }
 
     fn paneMachineQueried(
@@ -3964,19 +4058,21 @@ pub const Surface = extern struct {
         const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
         defer self.unref();
         const priv = self.private();
-        priv.pane_machine_query_pending = false;
         const process: *gio.Subprocess = @ptrCast(object orelse unreachable);
+        const current = priv.ssh_query == process;
+        if (current) priv.ssh_query = null;
         var stdout: *glib.Bytes = undefined;
         var err: ?*glib.Error = null;
         if (process.communicateFinish(result, &stdout, null, &err) == 0) {
             if (err) |e| {
                 defer e.free();
+                if (!current) return;
                 logWarnOnce("unable to read the pane's SSH process: {s}", .{e.f_message.?});
             }
             return;
         }
         defer stdout.unref();
-        if (priv.pane_machine_timer == null) return;
+        if (!current) return;
         const machine = machine: {
             if (process.getSuccessful() == 0) break :machine null;
             var len: usize = 0;
