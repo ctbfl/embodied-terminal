@@ -13,10 +13,16 @@ import gi
 
 from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
-from .media import GdkPixbuf, Image, Playback, button
 from .rules import LANGUAGE, LIMIT
 from .session import HOST, Target
-from .sftp import open_remote
+
+
+def button(icon, label, action):
+    widget = Gtk.Button(icon_name=icon, tooltip_text=label, focus_on_click=False)
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [label])
+    widget.add_css_class("flat")
+    widget.connect("clicked", lambda _: action())
+    return widget
 
 
 def pdf_page(path, page):
@@ -51,6 +57,8 @@ class Preview:
         relative = not self.text.startswith(("/", "~/"))
         job = None if self.local else self.pane.session.resolve(relative and not self.cwd)
         if isinstance(job, Target):
+            from .sftp import open_remote
+
             self.target = job
             self.origin = job.name
             remote = self.stack.enter_context(open_remote(self.pane.session, job, self.text, self.cancel))
@@ -86,6 +94,9 @@ class Preview:
                 self.language = LANGUAGE.get(Path(self.name).suffix[1:].lower())
             return raw.decode()
         if self.kind == "image":
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+
             return GdkPixbuf.PixbufAnimation.new_from_file(str(self.path))
         if self.kind == "pdf":
             return pdf_page(self.path, self.page)
@@ -139,7 +150,7 @@ class Preview:
         child.set_hexpand(True)
         self.content.append(child)
 
-    def text_view(self, text):
+    def code_view(self, text):
         gi.require_version("GtkSource", "5")
         gi.require_version("Adw", "1")
         from gi.repository import Adw, GtkSource
@@ -165,9 +176,9 @@ class Preview:
         if not self.box:
             self.build()
         self.subtitle.set_label(self.origin)
-        if self.kind in ("text", "code"):
-            self.replace(self.text_view(result))
-        elif self.kind in ("formula", "markdown"):
+        if self.kind == "code":
+            self.replace(self.code_view(result))
+        elif self.kind in ("text", "formula", "markdown"):
             view = GObject.new(GObject.type_from_name("EmbodiedDocument"), **{self.kind: result})
             self.replace(Gtk.ScrolledWindow(child=view))
         elif self.kind == "pdf":
@@ -180,6 +191,8 @@ class Preview:
             self.controls.append(self.number)
             self.controls.append(button("go-next-symbolic", "Next page", lambda: self.turn(1)))
         else:
+            from .media import Image, Playback
+
             if self.kind == "image":
                 self.media = Image(self, result)
             else:
@@ -248,7 +261,7 @@ class Preview:
     def key(self, controller, key, code, mods):
         if key == Gdk.KEY_Escape:
             self.close()
-        elif isinstance(self.media, Image) and mods & Gdk.ModifierType.CONTROL_MASK:
+        elif self.media and self.kind == "image" and mods & Gdk.ModifierType.CONTROL_MASK:
             if key in (Gdk.KEY_plus, Gdk.KEY_equal):
                 self.media.scale(1.25)
             elif key == Gdk.KEY_minus:
@@ -259,7 +272,7 @@ class Preview:
                 self.media.resize(1)
             else:
                 return False
-        elif key == Gdk.KEY_space and isinstance(self.media, Playback):
+        elif key == Gdk.KEY_space and self.media and self.kind in ("audio", "video"):
             self.media.toggle()
         else:
             return False

@@ -15,6 +15,8 @@ typedef struct {
 typedef GtkTextViewClass EmbodiedDocumentClass;
 G_DEFINE_FINAL_TYPE(EmbodiedDocument, embodied_document, GTK_TYPE_TEXT_VIEW)
 
+enum { PROP_MARKDOWN = 1, PROP_FORMULA, PROP_TEXT };
+
 typedef enum {
     BOLD, ITALIC, STRIKE, MONO, QUOTE, HEADING, LINK, TABLE, CODE, MATH, N_STYLES
 } Style;
@@ -420,13 +422,24 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     if (!input) return;
     if (self->cancel) g_cancellable_cancel(self->cancel);
     g_clear_object(&self->cancel);
+    // Plain text needs neither a syntax engine nor a document worker.
+    if (id == PROP_TEXT) {
+        GtkTextView *view = GTK_TEXT_VIEW(self);
+        gtk_text_view_set_monospace(view, TRUE);
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+        gtk_text_buffer_set_text(buffer, input, -1);
+        GtkTextIter first;
+        gtk_text_buffer_get_start_iter(buffer, &first);
+        gtk_text_buffer_place_cursor(buffer, &first);
+        return;
+    }
     self->cancel = g_cancellable_new();
     Document *d = g_new0(Document, 1);
     g_weak_ref_init(&d->view, self);
     d->cancel = self->cancel;
     d->input = g_strdup(input);
     d->dark = adw_style_manager_get_dark(adw_style_manager_get_default());
-    d->formula = id == 2;
+    d->formula = id == PROP_FORMULA;
     d->text = g_string_new(NULL);
     d->math = g_string_new(NULL);
     d->ranges = g_array_new(FALSE, FALSE, sizeof(Range));
@@ -451,8 +464,9 @@ static void embodied_document_class_init(EmbodiedDocumentClass *klass) {
     GObjectClass *object = G_OBJECT_CLASS(klass);
     object->set_property = set_source;
     object->dispose = dispose;
-    g_object_class_install_property(object, 1, g_param_spec_string("markdown", NULL, NULL, NULL, G_PARAM_WRITABLE));
-    g_object_class_install_property(object, 2, g_param_spec_string("formula", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_MARKDOWN, g_param_spec_string("markdown", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_FORMULA, g_param_spec_string("formula", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_TEXT, g_param_spec_string("text", NULL, NULL, NULL, G_PARAM_WRITABLE));
 }
 
 static void embodied_document_init(EmbodiedDocument *self) {

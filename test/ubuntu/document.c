@@ -33,6 +33,15 @@ int main(void) {
     adw_init();
     gtk_source_language_manager_prepend_search_path(gtk_source_language_manager_get_default(),
                                                     "src/apprt/gtk/embodied");
+    const char *literal = "你好\n\n$x$ **literal**\n";
+    g_autoptr(GtkTextView) plain = render("text", literal);
+    GtkTextBuffer *plain_buffer = gtk_text_view_get_buffer(plain);
+    g_assert_true(gtk_text_view_get_monospace(plain));
+    g_assert_false(GTK_SOURCE_IS_BUFFER(plain_buffer));
+    GtkTextIter first, last_char;
+    gtk_text_buffer_get_bounds(plain_buffer, &first, &last_char);
+    g_autofree char *original = gtk_text_buffer_get_text(plain_buffer, &first, &last_char, TRUE);
+    g_assert_cmpstr(original, ==, literal);
     const char *extra[] = {"clojure", "graphql", "applescript"};
     for (size_t i = 0; i < G_N_ELEMENTS(extra); ++i) {
         GtkSourceLanguage *lang = gtk_source_language_manager_get_language(

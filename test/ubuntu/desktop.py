@@ -214,23 +214,27 @@ def exercise(out, fixture):
     button("Close preview")
     print("Verified image zoom, shrink and OSC 8 file links")
 
-    code = out / "source.py"
-    code.write_text('def hello():\n\n    return "你好"\n')
-    click(0)
-    copy(code.as_uri())
-    shown(code.name)
-    button("Expand preview")
-    shown("Shrink preview")
-    editor = window_id(code.name)
-    xdo("windowfocus", "--sync", editor)
-    xdo("mousemove", "--window", editor, 160, 110, "click", 1)
-    capture("source.png")
-    xdo("key", "ctrl+a", "ctrl+c")
-    wait(lambda: clipboard() == code.read_text(), "copy source without line numbers")
-    xdo("key", "Escape")
-    wait(lambda: not find("Shrink preview"), "close source")
-    xdo("windowfocus", "--sync", window)
-    print("Verified source preview, Unicode selection and empty lines")
+    for name, text in [
+        ("literal.txt", "你好\n\n$x$ **literal**\n"),
+        ("source.py", 'def hello():\n\n    return "你好"\n'),
+    ]:
+        path = out / name
+        path.write_text(text)
+        click(0)
+        copy(path.as_uri())
+        shown(name)
+        button("Expand preview")
+        shown("Shrink preview")
+        editor = window_id(name)
+        xdo("windowfocus", "--sync", editor)
+        xdo("mousemove", "--window", editor, 160, 110, "click", 1)
+        capture(path.stem + ".png")
+        xdo("key", "ctrl+a", "ctrl+c")
+        wait(lambda: clipboard() == text, "copy text without markup or line numbers")
+        xdo("key", "Escape")
+        wait(lambda: not find("Shrink preview"), "close preview")
+        xdo("windowfocus", "--sync", window)
+    print("Verified plain text, source code, Unicode selection and empty lines")
 
     doc = out / "example.md"
     doc.write_text("# Native preview · 你好\n\nA **bold** word, *italics* and [a link](https://example.org).\n\n"

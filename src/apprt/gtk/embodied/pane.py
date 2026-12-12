@@ -283,7 +283,7 @@ class Pane:
     def dismiss(self, preview):
         if self.preview is preview:
             self.preview = None
-        if not preview.loading:
+        if preview.target and not preview.loading:
             self.run(preview.release, lambda _: None, self.alert)
 
     def present(self, path, local, anchor=None, kind=None):

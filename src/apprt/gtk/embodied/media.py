@@ -4,16 +4,9 @@ import gi
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gst, GstApp, Gtk
+from gi.repository import Gdk, GLib, Gst, GstApp, Gtk
 
-
-def button(icon, label, action):
-    widget = Gtk.Button(icon_name=icon, tooltip_text=label, focus_on_click=False)
-    widget.update_property([Gtk.AccessibleProperty.LABEL], [label])
-    widget.add_css_class("flat")
-    widget.connect("clicked", lambda _: action())
-    return widget
+from .preview import button
 
 
 class Image:
