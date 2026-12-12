@@ -107,6 +107,30 @@ static void inline_images(void) {
     gtk_window_destroy(window);
 }
 
+static void wide_table(void) {
+    g_autoptr(GtkTextView) view =
+        render("markdown", "|One|Two|Three|Four|\n|---|---|---|---|\n"
+                           "|Long text wraps in a cell instead of growing forever. 这里也会自动换行。|"
+                           "A very wide column with more words|Another wide column here|12345|\n\n"
+                           "After the table $a+b$.\n");
+    GtkWindow *window = present(view);
+    wait_for_pictures(view, 1);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkTextIter a;
+    gtk_text_buffer_get_start_iter(buffer, &a);
+    GtkTextChildAnchor *anchor = gtk_text_iter_get_child_anchor(&a);
+    g_assert_nonnull(anchor);
+    guint n;
+    g_autofree GtkWidget **children = gtk_text_child_anchor_get_widgets(anchor, &n);
+    g_assert_cmpint(n, ==, 1);
+    g_assert_true(GTK_IS_SCROLLED_WINDOW(children[0]));
+    GtkWidget *table = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(children[0]));
+    g_assert_true(GTK_IS_TEXT_VIEW(table));
+    g_assert_cmpint(gtk_text_buffer_get_line_count(gtk_text_view_get_buffer(GTK_TEXT_VIEW(table))), >,
+                    2);
+    gtk_window_destroy(window);
+}
+
 static void decoder(void) {
     g_autofree char *path = g_build_filename(g_get_tmp_dir(), "two.pdf", NULL);
     cairo_surface_t *pdf = cairo_pdf_surface_create(path, 320, 240);
@@ -192,6 +216,7 @@ int main(void) {
     g_assert_null(link_at(buffer, "bad"));
     gtk_window_destroy(window);
     inline_images();
+    wide_table();
     decoder();
     const char *formulas[] = {"$$x^3$$", "$\\frac{1}{2}$", "\\[x+1\\]"};
     for (size_t i = 0; i < G_N_ELEMENTS(formulas); ++i) {

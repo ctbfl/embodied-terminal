@@ -42,6 +42,8 @@ typedef struct {
     char *detail;
     GdkTexture *image;
     PangoTabArray *tabs;
+    int table_width;
+    GtkWidget *scroll;
     GtkTextMark *mark;
     gboolean done, ready;
 } Range;
@@ -57,7 +59,11 @@ typedef struct {
     GArray *ranges;
     int chars, depth, list_depth;
     guint stack[128], lists[64], column;
-    int widths[128];
+    int widths[128], row_widths[128], row_char;
+    guint row_ranges, cells;
+    gsize row_byte;
+    PangoFontDescription *font;
+    PangoLayout *measure;
     MD_ALIGN align[128];
     int cell_start, columns;
     guint pixels, formulas, in_image;
@@ -72,6 +78,8 @@ static void free_document(gpointer data) {
     Document *doc = data;
     g_weak_ref_clear(&doc->view);
     g_free(doc->input);
+    g_clear_pointer(&doc->font, pango_font_description_free);
+    g_clear_object(&doc->measure);
     if (doc->text) g_string_free(doc->text, TRUE);
     if (doc->math) g_string_free(doc->math, TRUE);
     g_clear_pointer(&doc->deferred, g_ptr_array_unref);
@@ -179,6 +187,66 @@ static int equation(Document *d, const char *tex) {
     return 0;
 }
 
+// The parser owns this Pango layout. Only rows that need wrapping are
+// split, and rich cells retain their original Markdown ranges.
+#define CELL_WIDTH 288
+static int measure_cell(Document *d, const char *text) {
+    if (!d->measure) {
+        PangoContext *context = pango_font_map_create_context(pango_cairo_font_map_get_default());
+        d->measure = pango_layout_new(context);
+        g_object_unref(context);
+        pango_layout_set_font_description(d->measure, d->font);
+        pango_layout_set_wrap(d->measure, PANGO_WRAP_WORD_CHAR);
+    }
+    pango_layout_set_width(d->measure, -1);
+    pango_layout_set_text(d->measure, text, -1);
+    int width;
+    pango_layout_get_pixel_size(d->measure, &width, NULL);
+    return width;
+}
+
+static void finish_row(Document *d) {
+    gboolean wrap = FALSE;
+    for (int i = 0; i < d->columns; i++) {
+        if (d->row_widths[i] > CELL_WIDTH) wrap = TRUE;
+    }
+    wrap = wrap && d->row_ranges == d->ranges->len;
+    for (int i = 0; i < d->columns; i++) {
+        int w = d->row_widths[i];
+        if (wrap) w = MIN(CELL_WIDTH, w);
+        d->widths[i] = MAX(d->widths[i], w);
+    }
+    if (!wrap) return;
+    g_auto(GStrv) cells = g_strsplit(d->text->str + d->row_byte + 1, "\t", d->columns);
+    GPtrArray *parts[128] = {0};
+    guint rows = 1;
+    for (int i = 0; i < d->columns; i++) {
+        if (d->row_widths[i] <= CELL_WIDTH) continue;
+        pango_layout_set_width(d->measure, CELL_WIDTH * PANGO_SCALE);
+        pango_layout_set_text(d->measure, cells[i], -1);
+        parts[i] = g_ptr_array_new_with_free_func(g_free);
+        for (GSList *line = pango_layout_get_lines_readonly(d->measure); line; line = line->next) {
+            PangoLayoutLine *l = line->data;
+            g_ptr_array_add(parts[i], g_strndup(cells[i] + l->start_index, l->length));
+        }
+        rows = MAX(rows, parts[i]->len);
+    }
+    g_string_truncate(d->text, d->row_byte);
+    d->chars = d->row_char;
+    for (guint line = 0; line < rows; line++) {
+        if (line) append(d, "\n", 1);
+        for (int i = 0; i < d->columns; i++) {
+            append(d, "\t", 1);
+            if (!parts[i]) {
+                if (!line) append(d, cells[i], -1);
+            } else if (line < parts[i]->len)
+                append(d, g_ptr_array_index(parts[i], line), -1);
+        }
+    }
+    for (int i = 0; i < d->columns; i++)
+        if (parts[i]) g_ptr_array_unref(parts[i]);
+}
+
 static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
     Document *d = data;
     d->bracket = NULL;
@@ -216,11 +284,14 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
         memset(d->widths, 0, sizeof d->widths);
         return begin(d, TABLE, NULL);
     case MD_BLOCK_TR:
+        d->row_byte = d->text->len;
+        d->row_char = d->chars;
+        d->row_ranges = d->ranges->len;
         d->column = 0;
         break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
-        if (d->column >= (guint)d->columns) return 1;
+        if (d->column >= (guint)d->columns || ++d->cells > 65536) return 1;
         d->align[d->column] = ((MD_BLOCK_TD_DETAIL *)detail)->align;
         append(d, "\t", 1);
         d->cell_start = d->text->len;
@@ -245,27 +316,30 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
         end(d);
         newline(d);
         break;
+    case MD_BLOCK_TR:
+        if (d->column != (guint)d->columns) return 1;
+        finish_row(d);
+        newline(d);
+        break;
     case MD_BLOCK_LI:
     case MD_BLOCK_P:
-    case MD_BLOCK_TR:
         newline(d);
         break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD: {
         if (type == MD_BLOCK_TH) end(d);
-        int width = 0;
-        for (const char *p = d->text->str + d->cell_start; *p; p = g_utf8_next_char(p))
-            width += g_unichar_iswide(g_utf8_get_char(p)) ? 2 : 1;
-        d->widths[d->column] = MAX(width, d->widths[d->column]);
-        d->column++;
+        if (d->text->len - d->cell_start > 32768) return 1;
+        char *value = d->text->str + d->cell_start;
+        g_strdelimit(value, "\t\n\r", ' ');
+        d->row_widths[d->column++] = measure_cell(d, value);
         break;
     }
     case MD_BLOCK_TABLE: {
         Range *table = end(d);
         table->tabs = pango_tab_array_new(d->columns, TRUE);
-        int x = 2;
+        int x = 10;
         for (int i = 0; i < d->columns; ++i) {
-            int width = CLAMP(d->widths[i] * 11, 44, 4096);
+            int width = MAX(42, d->widths[i] + 6);
             PangoTabAlign align = PANGO_TAB_LEFT;
             int pos = x;
             if (d->align[i] == MD_ALIGN_CENTER) {
@@ -279,6 +353,13 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
             pango_tab_array_set_tab(table->tabs, i, align, pos);
             x += width + 22;
         }
+        table->table_width = x;
+        // Nested media must keep its marks in this buffer.
+        for (guint i = d->stack[d->depth] + 1; i < d->ranges->len; i++) {
+            Style style = g_array_index(d->ranges, Range, i).style;
+            if (style == PICTURE || style == MATH) table->table_width = 0;
+        }
+        d->columns = 0;
         break;
     }
     default:
@@ -404,6 +485,7 @@ static void parse(GTask *task, gpointer source, gpointer data, GCancellable *can
         .text = text,
     };
     int rc = d->formula ? equation(d, d->input) : md_parse(d->input, strlen(d->input), &parser, d);
+    g_clear_object(&d->measure);
     g_clear_pointer(&d->input, g_free);
     g_string_free(d->math, TRUE);
     d->math = NULL;
@@ -528,6 +610,35 @@ static GdkPaintable *fit(GdkTexture *texture, int width) {
     return gtk_snapshot_free_to_paintable(s, &GRAPHENE_SIZE_INIT(width, height));
 }
 
+// Wide tables get one selectable GtkTextView, never a widget per cell.
+// GTK lays out the visible rows and owns horizontal scrolling.
+static void scroll_table(GtkTextView *view, Range *r, GtkTextIter *a, GtkTextIter *b, int width) {
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    g_autoptr(GtkTextBuffer) copy = gtk_text_buffer_new(gtk_text_buffer_get_tag_table(buffer));
+    gtk_text_buffer_set_enable_undo(copy, FALSE);
+    GtkTextIter start;
+    gtk_text_buffer_get_start_iter(copy, &start);
+    gtk_text_iter_backward_char(b);
+    gtk_text_buffer_insert_range(copy, &start, a, b);
+    GtkWidget *grid = gtk_text_view_new_with_buffer(copy);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(grid), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(grid), FALSE);
+    GtkGesture *click = gtk_gesture_click_new();
+    g_signal_connect(click, "released", G_CALLBACK(open_link), grid);
+    gtk_widget_add_controller(grid, GTK_EVENT_CONTROLLER(click));
+    r->scroll = gtk_scrolled_window_new();
+    GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(r->scroll);
+    gtk_scrolled_window_set_policy(scroll, GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_has_frame(scroll, TRUE);
+    gtk_scrolled_window_set_max_content_height(scroll, 480);
+    gtk_scrolled_window_set_propagate_natural_height(scroll, TRUE);
+    gtk_scrolled_window_set_child(scroll, grid);
+    gtk_widget_set_size_request(r->scroll, width, -1);
+    gtk_text_buffer_delete(buffer, a, b);
+    GtkTextChildAnchor *anchor = gtk_text_buffer_create_child_anchor(buffer, a);
+    gtk_text_view_add_child_at_anchor(view, r->scroll, anchor);
+}
+
 static gboolean visible_work(gpointer data) {
     EmbodiedDocument *self = data;
     self->idle = 0;
@@ -560,10 +671,22 @@ static gboolean visible_work(gpointer data) {
         GtkTextIter a, b;
         gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
         if (gtk_text_iter_compare(&a, &bottom) > 0) break;
+        if (r->scroll) {
+            gtk_widget_set_size_request(r->scroll, MIN(r->table_width, rect.width - 36), -1);
+            continue;
+        }
         if (r->done) continue;
         b = a;
         gtk_text_iter_forward_chars(&b, r->end - r->start);
         if (gtk_text_iter_compare(&b, &top) < 0) continue;
+        if (r->style == TABLE) {
+            if (r->table_width > rect.width - 36) {
+                scroll_table(view, r, &a, &b, rect.width - 36);
+                schedule(self);
+                break;
+            }
+            continue;
+        }
         if (r->style == CODE_BLOCK) {
             if (highlighted) {
                 schedule(self);
@@ -642,6 +765,7 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         [HEADING] = gtk_text_buffer_create_tag(buffer, NULL, "scale", 1.35, "weight", PANGO_WEIGHT_BOLD,
                                                "pixels-above-lines", 8, "pixels-below-lines", 6, NULL),
     };
+    GtkTextTag *header = NULL, *alternate = NULL;
     g_string_free(d->text, TRUE);
     d->text = NULL;
     for (guint i = 0; i < d->ranges->len; ++i) {
@@ -678,10 +802,33 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
                                              "foreground", d->dark ? "#8ac4ff" : "#175398", NULL);
             g_object_set_data_full(G_OBJECT(tag), "href", g_strdup(r->detail), g_free);
             break;
-        case TABLE:
+        case TABLE: {
+            if (!header) {
+                GdkRGBA tint = d->dark ? (GdkRGBA){1, 1, 1, .13} : (GdkRGBA){0, 0, 0, .085};
+                header =
+                    gtk_text_buffer_create_tag(buffer, NULL, "paragraph-background-rgba", &tint, NULL);
+                tint.alpha *= .4;
+                alternate =
+                    gtk_text_buffer_create_tag(buffer, NULL, "paragraph-background-rgba", &tint, NULL);
+            }
             tag = gtk_text_buffer_create_tag(buffer, NULL, "tabs", r->tabs, "family", "monospace",
+                                             "pixels-above-lines", 4, "pixels-below-lines", 4,
                                              "wrap-mode", GTK_WRAP_NONE, NULL);
+            GtkTextIter row = a;
+            for (int line = 0; line < 512 && gtk_text_iter_compare(&row, &b) < 0; line++) {
+                GtkTextIter next = row;
+                gtk_text_iter_forward_line(&next);
+                if (!(line % 2))
+                    gtk_text_buffer_apply_tag(buffer, line ? alternate : header, &row, &next);
+                row = next;
+            }
+            if (r->table_width > 0) {
+                if (!d->deferred) d->deferred = g_ptr_array_new();
+                r->mark = gtk_text_buffer_create_mark(buffer, NULL, &a, TRUE);
+                g_ptr_array_add(d->deferred, r);
+            }
             break;
+        }
         default:
             break;
         }
@@ -723,6 +870,9 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     d->session = g_steal_pointer(&self->session);
     d->directory = g_steal_pointer(&self->directory);
     d->input = g_strdup(input);
+    d->font = pango_font_description_copy(
+        pango_context_get_font_description(gtk_widget_get_pango_context(GTK_WIDGET(self))));
+    pango_font_description_set_family(d->font, "monospace");
     d->dark = adw_style_manager_get_dark(adw_style_manager_get_default());
     d->formula = id == PROP_FORMULA;
     d->text = g_string_new(NULL);
