@@ -1,6 +1,6 @@
 // Native desktop integration. GTK owns the surface and calls detach before
 // releasing its widgets. Tasks retain pane state, never the surface itself.
-#include "embodied/desktop.h"
+#include "embodied/preview.h"
 #include <math.h>
 
 GList *panes;
@@ -149,6 +149,7 @@ static void clipboard_changed(GdkClipboard *clipboard, gpointer unused) {
         Pane *p = i->data;
         if (p->clipboard != clipboard) continue;
         cancel_read(p);
+        if (p->preview && !p->preview->explicit_link && !p->preview->loaded) preview_close(p);
         if (p->secure || p->password || !pane_focused(p) || !rules_automatic()) continue;
         GdkContentFormats *fmt = gdk_clipboard_get_formats(clipboard);
         gboolean files = gdk_content_formats_contain_gtype(fmt, GDK_TYPE_FILE_LIST) ||
@@ -329,7 +330,15 @@ int embodied_action(const char *name) {
 
 int embodied_event(Pane *p, const char *method, const char *text, double x, double y) {
     if (!strcmp(method, "report")) return session_report(&p->session, text);
-    if (!strcmp(method, "tty")) {
+    if (!strcmp(method, "ssh_end")) {
+        cancel_read(p);
+        if (p->preview && !p->preview->local &&
+            (!p->preview->loaded || *p->preview->session.alias))
+            preview_close(p);
+        g_clear_pointer(&p->session.cwd, g_free);
+        p->session.id[0] = 0;
+        p->session.pid = 0;
+    } else if (!strcmp(method, "tty")) {
         g_free(p->session.tty);
         p->session.tty = g_strdup(text);
     } else if (!strcmp(method, "secure_input")) {

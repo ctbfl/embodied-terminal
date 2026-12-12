@@ -3938,6 +3938,7 @@ pub const Surface = extern struct {
             const active = priv.ssh_registration orelse return;
             if (active.equal(file) == 0) return;
             self.clearSshSession();
+            _ = self.desktopEvent("ssh_end", "");
             self.setPaneMachine(glib.getHostName());
             return;
         }
@@ -3997,6 +3998,7 @@ pub const Surface = extern struct {
             // once on entry to raw mode, using the existing termios event.
             .raw => if (priv.ssh_registration == null and priv.ssh_read == null) self.queryPaneMachine(),
             .normal => {
+                if (priv.ssh_registration != null) _ = self.desktopEvent("ssh_end", "");
                 self.clearSshSession();
                 self.setPaneMachine(glib.getHostName());
             },

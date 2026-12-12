@@ -314,6 +314,7 @@ def exercise(out, fixture):
 
     with servers(out) as (config, _):
         click(0)
+        local_pid = marker("echo $$")
         remote = config.parent / "remote"
         remote.mkdir()
         (remote / "remote.txt").write_text("Text from the final host.\n")
@@ -360,6 +361,7 @@ def exercise(out, fixture):
         button("Close preview")
         click(0)
         shell("exit")
+        assert marker("echo $$") == local_pid
         wait(lambda: not find("robot"), "disconnect")
         print("Verified upload bytes, copied path, remote image preview and disconnect")
 
@@ -367,6 +369,7 @@ def exercise(out, fixture):
         shown("robot")
         check_idle()
         shell("exit")
+        assert marker("echo $$") == local_pid
         wait(lambda: not find("robot"), "direct SSH disconnect")
         check_idle()
         print("Verified direct SSH and idle local and remote panes without repeated host commands")

@@ -157,7 +157,7 @@ static void save_worker(GTask *task, gpointer source, gpointer data, GCancellabl
     Save *save = data;
     Preview *v = save->v;
     g_autoptr(GError) err = NULL;
-    if (!v->remote) {
+    if (!*v->session.alias) {
         g_autoptr(GFile) from = g_file_new_for_path(v->path);
         if (!g_file_copy(from, save->file, G_FILE_COPY_OVERWRITE, stop, NULL, NULL, &err)) {
             g_task_return_error(task, g_steal_pointer(&err));
@@ -168,14 +168,23 @@ static void save_worker(GTask *task, gpointer source, gpointer data, GCancellabl
             g_task_return_error(task, g_steal_pointer(&err));
             return;
         }
+        g_autoptr(Remote) reopened = NULL;
+        if (!v->remote) {
+            reopened = remote_open(&v->session, v->path, stop, &err);
+            if (!reopened) {
+                g_task_return_error(task, g_steal_pointer(&err));
+                return;
+            }
+        }
+        Remote *remote = v->remote ? v->remote : reopened;
         g_autoptr(GFile) parent = g_file_get_parent(save->file);
         g_autofree char *uuid = g_uuid_string_random();
         g_autoptr(GFile) tmp = g_file_get_child(parent, uuid);
         g_autoptr(GFileOutputStream) out = g_file_create(tmp, G_FILE_CREATE_PRIVATE, stop, &err);
         if (out) {
             g_autofree guint8 *buf = g_malloc(512 * 1024);
-            for (guint64 pos = 0; pos < remote_size(v->remote);) {
-                gssize n = remote_read(v->remote, pos, buf, 512 * 1024, &err);
+            for (guint64 pos = 0; pos < remote_size(remote);) {
+                gssize n = remote_read(remote, pos, buf, 512 * 1024, &err);
                 if (n < 0 || !g_output_stream_write_all(G_OUTPUT_STREAM(out), buf, n, NULL, stop, &err))
                     break;
                 pos += n;
@@ -355,6 +364,8 @@ static gboolean load(Preview *v, GError **error) {
             gsize n = MIN(limit, size);
             g_autofree char *buf = g_malloc(n + 1);
             if (remote_read(v->remote, 0, buf, n, error) < 0) return FALSE;
+            // A static preview must not hold the SSH master open after logout.
+            g_clear_pointer(&v->remote, remote_free);
             buf[n] = 0;
             v->bytes = g_bytes_new_take(g_steal_pointer(&buf), n);
         }
