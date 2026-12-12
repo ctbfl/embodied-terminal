@@ -1,0 +1,85 @@
+#!/bin/bash
+# Build on Ubuntu 26.04. All private libraries stay under the app prefix.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out="$PWD/output/$(date +%y%m%d-%H%M%S)-deb"
+mkdir -p "$out"
+export TMPDIR="$out"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$out/zig-global}"
+native="$out/native"
+stage="$out/stage"
+pkg="$out/package"
+private="$pkg/usr/lib/embodied-terminal"
+arch=$(dpkg --print-architecture)
+version=0.1.1~dev.linux1
+pkg-config --print-errors --atleast-version=4.18 gtk4
+pkg-config --print-errors --atleast-version=1.7 libadwaita-1
+
+# Ubuntu's Blueprint is too old for builds from a Ghostty checkout.
+# Neither the compiler nor the Zig toolchain is part of the package.
+fetch() {
+    local file=$1 name=${1%.tar.*} url=$2 checksum=$3
+    local archive="${SOURCE_CACHE:-$out}/$file"
+    if [[ ! -e "$archive" ]]; then
+        archive="$out/$file"
+        curl -fsSL --retry 3 "$url" -o "$archive"
+    fi
+    echo "$checksum  $archive" | sha256sum -c -
+    mkdir "$out/$name"
+    tar -xf "$archive" --strip-components=1 -C "$out/$name"
+    shift 3
+    meson setup "$out/$name-build" "$out/$name" --prefix="$native" --libdir=lib --buildtype=release "$@"
+    meson install -C "$out/$name-build"
+}
+fetch blueprint-compiler-0.20.4.tar.xz \
+    https://download.gnome.org/sources/blueprint-compiler/0.20/blueprint-compiler-0.20.4.tar.xz \
+    1f1ecc84bcd698902d422f7de83d39229a209dd3016f6d2c3b0ed0ab123f6891
+fetch lasem.tar.gz \
+    https://codeload.github.com/LasemProject/lasem/tar.gz/e657038b7f348a91fabd06da192aedef137bd2f2 \
+    b97f9c66e95448dbd47f895e56a794457ba3fc75b10d2ceedff17cc644e709f5 \
+    -Dintrospection=disabled -Ddocumentation=disabled -Dviewer=disabled
+
+export PATH="$native/bin:$PATH"
+export PKG_CONFIG_PATH="$native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dflatpak=false -Dstrip=true \
+    -Dversion-string=0.1.1-dev.linux -Dinstalled-exe-path=/usr/bin/embodied-terminal \
+    -Demit-docs=false -fno-sys=oniguruma \
+    --prefix "$stage" --cache-dir "${ZIG_LOCAL_CACHE_DIR:-$out/zig-cache}" "$@"
+
+# Keep Ghostty's resource discovery and shell integration relative to its
+# executable. Do not claim /usr/bin/ghostty or its system data directories.
+mkdir -p "$pkg"/{DEBIAN,usr/bin,usr/share} "$private"/{bin,lib,share}
+install -m755 "$stage/bin/ghostty" "$private/bin/ghostty"
+ln -s ../lib/embodied-terminal/bin/ghostty "$pkg/usr/bin/embodied-terminal"
+install -m644 "$native/lib/liblasem-0.6.so.0" "$private/lib/"
+patchelf --set-rpath '$ORIGIN/../lib' "$private/bin/ghostty"
+cp -a "$stage/share"/{ghostty,terminfo} "$private/share/"
+cp -a "$stage/share"/{applications,dbus-1,gtksourceview-5,icons,metainfo} "$pkg/usr/share/"
+if [[ -d "$stage/lib/systemd" ]]; then
+    cp -a "$stage/lib/systemd" "$pkg/usr/lib/"
+else
+    cp -a "$stage/share/systemd" "$pkg/usr/lib/"
+fi
+doc="$pkg/usr/share/doc/embodied-terminal"
+install -Dm644 LICENSE "$doc/copyright"
+install -m644 "$out/lasem/COPYING" "$doc/COPYING.lasem"
+install -m644 "$out/lasem/itex2mml/COPYING.itex2MML" "$doc/"
+cat >"$pkg/DEBIAN/control" <<CONTROL
+Package: embodied-terminal
+Version: $version
+Architecture: $arch
+Section: x11
+Priority: optional
+Maintainer: Embodied Terminal contributors <embodied-terminal@users.noreply.github.com>
+Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
+Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libadwaita-1-0 (>= 1.7),
+ libgtk4-layer-shell0, libgtksourceview-5-0, libmd4c0, libxml2-16,
+ libegl1, libx11-6, libwayland-client0, libpython3.14, python3-gi,
+ gir1.2-adw-1, gir1.2-gtksource-5, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0,
+ gstreamer1.0-gtk4, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
+ openssh-client, procps, poppler-utils
+Recommends: gstreamer1.0-libav, gstreamer1.0-plugins-bad
+Description: Embodied Terminal for Linux
+ GTK terminal with split panes, local and SSH previews and file transfers.
+CONTROL
+dpkg-deb --root-owner-group --build "$pkg" "$out/embodied-terminal_${version}_$arch.deb"

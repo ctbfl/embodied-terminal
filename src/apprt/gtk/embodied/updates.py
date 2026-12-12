@@ -128,6 +128,12 @@ class Updates:
         if self.busy:
             return
         self.state = "check"
+        if not Path("/.flatpak-info").exists():
+            self.heading.set_label("Updates are managed by your package manager")
+            self.detail.set_label("For a local .deb installation, install a newer package with APT.")
+            self.action.set_visible(False)
+            self.download.set_visible(False)
+            return
         metadata = configparser.ConfigParser(interpolation=None, strict=False)
         metadata.read("/.flatpak-info")
         try:
