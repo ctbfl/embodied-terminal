@@ -163,5 +163,7 @@ modules:
       - install -Dm644 ../COPYING /app/share/licenses/papers/COPYING
     sources:
       - type: archive
-        url: https://download.gnome.org/sources/papers/50/papers-50.1.tar.xz
-        sha256: f79ce4b950cf5111dc48e8b7dc1728b1651c80f32f0e24dce55371993ccab270
+        url: https://download.gnome.org/sources/papers/50/papers-50.3.tar.xz
+        sha256: 3ed2b22d4894351f02441e8688a0603b651226bfd510129f952780035e3ad24a
+      - type: patch
+        path: ../dist/linux/papers-lifetime.patch
