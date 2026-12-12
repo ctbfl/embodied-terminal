@@ -275,7 +275,7 @@ final class MediaFilePreview: NSObject, NSWindowDelegate {
             }
 
             do {
-                let prepared = try await transfer.perform { client in
+                let prepared = try await transfer.perform(access: .clipboardPreview) { client in
                     try Self.prepareClipboardFile(selection, source: source, lastShellDirectory: lastShellDirectory,
                                                   client: client, checkCancellation: transfer.checkCancellation)
                 }

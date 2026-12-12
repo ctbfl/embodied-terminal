@@ -20,8 +20,21 @@ struct SSHFileTransferTests {
     @Test func foregroundShellGroupSupportsParenthesesInProcessNames() {
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (a shell (login)) S 2 10 10 1 24 0") == 24)
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (shell) S 2 10 10 0 -1 0") == nil)
-        let groups = SFTPClient.processGroups(from: "10 (a shell (login)) S 2 10 10 1 24 0")
-        #expect(groups?.shell == 10 && groups?.foreground == 24)
+    }
+
+    @Test func absoluteClipboardPathDoesNotProbeTheRemoteProcessGroup() throws {
+        let log = Pipe()
+        try withSFTPServer(log: log) { client, root in
+            let path = root.appendingPathComponent("chart.png")
+            try Data([1]).write(to: path)
+            let opened = try client.openClipboardPreviewFile(path.path, shellPID: 1234, lastShellDirectory: nil)
+            try client.close(opened.file)
+        }
+        // macOS has no procfs, so checking for a successful open alone would
+        // miss a regression that reads Linux process state before the file.
+        let requests = try #require(String(data: log.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8))
+        #expect(requests.contains("chart.png"))
+        #expect(!requests.contains("/proc/"))
     }
 
     @Test func uploadsWithLiteralNamesAndKeepsBothFiles() throws {
@@ -144,6 +157,7 @@ struct SSHFileTransferTests {
     }
 
     private func withSFTPServer(
+        log: Pipe? = nil,
         _ body: (SFTPClient, URL) throws -> Void
     ) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -152,9 +166,10 @@ struct SSHFileTransferTests {
 
         let input = Pipe()
         let output = Pipe()
-        let diagnostics = Pipe()
+        let diagnostics = log ?? Pipe()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/libexec/sftp-server")
+        if log != nil { process.arguments = ["-e", "-l", "INFO"] }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = diagnostics

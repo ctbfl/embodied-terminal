@@ -72,7 +72,7 @@ Themes, fonts and key bindings use Ghostty's configuration options, which are co
 
 ## SSH setup
 
-Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the final host cannot be confirmed, previews are skipped and upload requests show an explanation.
+Embodied Terminal uses the aliases in your `~/.ssh/config`. Copied paths are read from the SSH connection registered to the focused pane, even while Codex or Vim is running. Relative paths start in the remote shell’s working directory. If the program uses a different directory, copy an absolute path.
 
 | Connection | Server key on your Mac | Jump host | What to do |
 | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ Host <shortcut-name>
 
 Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
 
-The final host must offer SFTP. If you type `ssh` inside a remote shell, open a new pane to that host before you transfer files. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
+The final host must offer SFTP. If you manually run `ssh` from host A to host B, copied paths still open on A. Open a pane connected to B to preview or upload files there. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
 

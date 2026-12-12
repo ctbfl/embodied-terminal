@@ -41,8 +41,16 @@ final class SSHFileTransfer: @unchecked Sendable {
         if stateLock.withLock({ cancelled }) { throw CancellationError() }
     }
 
+    enum Access {
+        case checkRemoteShell
+        // The focused pane's pinned route determines where copied paths are read.
+        case clipboardPreview
+        // A video handle is only valid on the subsystem that opened it.
+        case existingHandle
+    }
+
     func perform<Value: Sendable>(
-        verifyForeground: Bool = true,
+        access: Access = .checkRemoteShell,
         _ operation: @escaping @Sendable (SFTPClient) throws -> Value
     ) async throws -> Value {
         try Task.checkCancellation()
@@ -51,11 +59,11 @@ final class SSHFileTransfer: @unchecked Sendable {
                 do {
                     try self.checkCancellation()
                     if self.client == nil {
-                        guard verifyForeground else { throw SFTPClient.Failure.connection }
+                        guard access != .existingHandle else { throw SFTPClient.Failure.connection }
                         self.client = try self.connect()
                     }
                     guard let client = self.client else { throw SFTPClient.Failure.connection }
-                    if verifyForeground {
+                    if access == .checkRemoteShell {
                         try client.checkForegroundShell(pid: self.source.shellPID)
                     }
                     continuation.resume(returning: try operation(client))
@@ -253,7 +261,6 @@ final class SFTPClient {
 
     func openClipboardPreviewFile(_ selection: String, shellPID: UInt32, lastShellDirectory: String?)
         throws -> (path: String, file: ReadableFile) {
-        try requireForegroundShell(pid: shellPID)
         let joined: String
         if selection.hasPrefix("/") {
             joined = selection
@@ -392,24 +399,12 @@ final class SFTPClient {
     }
 
     static func foregroundProcessGroup(from stat: String) -> UInt32? {
-        processGroups(from: stat)?.foreground
-    }
-
-    static func processGroups(from stat: String) -> (shell: UInt32, foreground: UInt32)? {
         guard let nameEnd = stat.lastIndex(of: ")") else { return nil }
         // The process name may contain spaces or parentheses. After it the
-        // fields start at state (3), with pgrp in field 5 and tpgid in field 8.
+        // fields start at state (3), with tpgid in field 8.
         let fields = stat[stat.index(after: nameEnd)...].split(separator: " ")
-        guard fields.count > 5, let group = UInt32(fields[2]), let foreground = UInt32(fields[5]) else { return nil }
-        return (group, foreground)
-    }
-
-    private func requireForegroundShell(pid: UInt32) throws {
-        if let stat = try processFile("/proc/\(pid)/stat") {
-            guard let groups = Self.processGroups(from: stat), groups.shell > 0, groups.shell == groups.foreground else {
-                throw Failure.unconfirmedDestination
-            }
-        }
+        guard fields.count > 5 else { return nil }
+        return UInt32(fields[5])
     }
 
     private func previewShellDirectory(pid: UInt32, fallback: String?) throws -> String {

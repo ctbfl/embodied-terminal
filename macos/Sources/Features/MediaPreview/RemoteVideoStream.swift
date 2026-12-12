@@ -105,9 +105,7 @@ final class RemoteVideoStream: NSObject, AVAssetResourceLoaderDelegate, @uncheck
         reads[id] = Task { [weak self, weak request, transfer, cache] in
             let result: Result<Data, Error>
             do {
-                // The destination was checked when opening the file. These
-                // reads use that handle on the same pinned SFTP subsystem.
-                let bytes = try await transfer.perform(verifyForeground: false) { client in
+                let bytes = try await transfer.perform(access: .existingHandle) { client in
                     try cache.read(client, offset: offset, length: length)
                 }
                 result = .success(bytes)
