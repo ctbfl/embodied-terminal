@@ -380,6 +380,29 @@ def exercise(out, fixture):
         capture("remote.png")
         button("Close preview")
         click(0)
+        shutil.copyfile(fixture, remote / "figure.png")
+        (remote / "report.md").write_text("# SSH report\n\n![Pending figure](figure.png)\n")
+        copy("report.md")
+        shown("report.md")
+        button("Expand preview")
+        shown("Shrink preview")
+        reader = window_id("report.md")
+        xdo("windowfocus", "--sync", reader)
+        xdo("mousemove", "--window", reader, 105, 75, "click", 1)
+
+        def figure_loaded():
+            xdo("key", "ctrl+a", "ctrl+c")
+            text = clipboard()
+            return "SSH report" in text and "Pending figure" not in text
+
+        wait(figure_loaded, "relative Markdown image over SSH")
+        capture("remote-markdown.png")
+        xdo("key", "Escape")
+        wait(lambda: not find("Shrink preview"), "close SSH document")
+        xdo("windowfocus", "--sync", window)
+        click(0)
+        print("Verified Markdown image resolution beside a remote document")
+
         shutil.copyfile(ROOT / "docs/media/rollout-017.mp4", remote / "video.mp4")
         copy("video.mp4")
         shown("video.mp4")
