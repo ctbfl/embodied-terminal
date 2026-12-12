@@ -124,3 +124,44 @@ modules:
       - type: archive
         url: https://poppler.freedesktop.org/poppler-26.01.0.tar.xz
         sha256: 1cb944a4b88847f5fb6551683bc799db59f04990f5d8be07aba2acbf38601089
+
+  - name: exempi
+    config-opts: [--disable-unittest, --disable-samples, --disable-static]
+    cleanup: [/bin, /share/man]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/exempi/COPYING
+    sources:
+      - type: archive
+        url: https://libopenraw.freedesktop.org/download/exempi-2.6.6.tar.bz2
+        sha256: 7513b7e42c3bd90a58d77d938c60d2e87c68f81646e7cb8b12d71fe334391c6f
+
+  # Only the GTK reader and PDF backend are used. Papers' API is unstable.
+  - name: papers
+    buildsystem: meson
+    config-opts:
+      - --libdir=lib
+      - --buildtype=release
+      - -Dshell=false
+      - -Dpreviewer=false
+      - -Dthumbnailer=false
+      - -Dnautilus=false
+      - -Dcomics=disabled
+      - -Ddjvu=disabled
+      - -Dtiff=disabled
+      - -Dpdf=enabled
+      - -Dtests=false
+      - -Dfile_tests=false
+      - -Ddocumentation=false
+      - -Duser_doc=false
+      - -Dintrospection=disabled
+      - -Dsysprof=disabled
+      - -Dkeyring=disabled
+      - -Dgtk_unix_print=disabled
+      - -Dspell_check=disabled
+    cleanup: [/share/applications, /share/icons, /share/man, /share/metainfo]
+    post-install:
+      - install -Dm644 ../COPYING /app/share/licenses/papers/COPYING
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/papers/50/papers-50.1.tar.xz
+        sha256: f79ce4b950cf5111dc48e8b7dc1728b1651c80f32f0e24dce55371993ccab270

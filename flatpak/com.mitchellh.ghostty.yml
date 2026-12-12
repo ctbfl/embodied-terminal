@@ -31,7 +31,8 @@ cleanup:
   - /share/vala
   - "*.la"
   - "*.a"
-  - "*.so"
+  # Preserve loadable modules in lib/papers and libexec.
+  - /lib/lib*.so
 
 modules:
   - dependencies.yml
