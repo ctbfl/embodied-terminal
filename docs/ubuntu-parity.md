@@ -153,6 +153,12 @@ A separate hardware-accelerated run used Xwayland on an AMD integrated GPU, GNOM
 
 A standalone Glycin probe traced one 970 ms frame request to a 950 ms `F_ADD_SEALS` call on the 10,978,707-byte shared RGB buffer. A synthetic test with a separate writer process reproduced the delay on this host without GTK or a PNG. The native decoder decompresses the full PNG, scales it and sends a 590 × 590 premultiplied texture (1,392,400 bytes) through a pipe. The slower development run also recorded one 498 ms preview in which the decoder spent 400 ms waiting on the CPU run queue. These samples do not bound worst-case latency. Other image formats that still use Glycin may encounter the shared-memory delay.
 
+### Expanded preview dragging
+
+On a GNOME X11 desktop (3840 × 2160 at 60 Hz, 5120 × 2880 X11 coordinates), XTest sent two out-and-back drags along diagonals of 860 × ±215 desktop pixels. The driver requested one motion every 2 ms and recorded X11 window positions throughout the drag. The previous preview returned to its starting point but strayed up to 1165 pixels from the path. After delegating the move to the window manager, both the expanded preview and the terminal stayed within one pixel of the path in the same test.
+
+This measures deviation from the path. A window can still lag behind the pointer along that path, particularly when input arrives faster than the display refreshes. The app begins one native move per expanded drag and does no extra work while idle.
+
 ## Use the desktop app
 
 - Select a path in the terminal and press Ctrl+Shift+C. The preview floats beside the pointer, keeping keyboard focus in the terminal. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to enlarge the preview at the original pointer location. On X11 it flips to the other side when space runs out. On Wayland the compositor positions the popup. Shrinking restores the compact card’s last position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
