@@ -13,7 +13,7 @@ The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux2_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux3_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
@@ -61,7 +61,7 @@ Both packages run the Zig terminal and native GTK features without an embedded i
 - Plain text uses GtkTextView with undo disabled. Code uses GtkSourceView with line numbers in the expanded view. Complete source files up to 256 KiB get syntax highlighting. The preview reads up to 1 MiB of text or code and 4 MiB of Markdown. Saving a copy uses the original file.
 - MD4C parses Markdown on a worker. Pango measures table cells. Long plain cells wrap, and wide text tables scroll horizontally. Tables with embedded pictures or math remain in the main text buffer. Fenced code is highlighted one visible block at a time, up to 32 KiB per block and 256 KiB per document. Lasem renders a subset of TeX. Unsupported expressions remain readable as source.
 - Markdown images load automatically near the viewport. Relative paths resolve beside the document, including over SFTP. HTTP and HTTPS images contact their servers directly, including when a clipboard path triggers the preview. Raw HTML stays text. Repeated images share a texture, and offscreen textures can be evicted and loaded again. Unavailable images retain their alternative text.
-- Glycin handles images and animations. A separate native decoder uses libjpeg-turbo for scaled JPEGs and Poppler for PDF pages. One open PDF keeps one decoder and reuses it across page turns. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
+- A separate native decoder uses Cairo for ordinary 8-bit PNGs, libjpeg-turbo for scaled JPEGs and Poppler for PDF pages. Compact previews request up to 860 × 590 pixels. Zooming reuses the encoded image to request more detail. Glycin handles animations, images with embedded color profiles or orientation metadata and other formats. One open PDF keeps one decoder and reuses it across page turns. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
 
 ## Performance review
 
@@ -185,7 +185,7 @@ The same interface provides `Perform(pane, operation, value)` with three strings
 
 ## Run the Linux checks
 
-The Ubuntu workflow builds both packages and tests the GTK desktop on each. Native tests cover the file rules, syntax highlighting, wide table layout, image eviction and reload, JPEG scaling and PDF page changes. Desktop tests verify automatic HTTP fetching, deduplication and relative Markdown pictures over SFTP. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
+The Ubuntu workflow builds both packages and tests the GTK desktop on each. Native tests cover the file rules, syntax highlighting, wide table layout, image eviction and reload, PNG transparency, PNG and JPEG scaling and PDF page changes. Desktop tests verify automatic HTTP fetching, deduplication and relative Markdown pictures over SFTP. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
 
 ```sh
 sudo apt install openssh-server tmux dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
