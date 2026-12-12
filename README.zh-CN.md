@@ -41,6 +41,10 @@
 
 ### 阅读智能体的 Markdown 笔记和公式
 
+Markdown 预览会从文档所在的机器加载图片。例如 `![曲线](figures/plot.png)` 会从 Markdown 文件所在目录查找，在 SSH 窗格中也一样。也支持引用式图片、内嵌的 Base64 图片和独立的 `<img src="…">` 标签。
+
+HTTP 和 HTTPS 图片默认在展开预览并点击 **Load image** 后加载。在 **Settings → Media Preview** 中开启 **Automatically load web images in Markdown** 后，每次预览都会由你的 Mac 自动向图片所在网站发出请求。
+
 Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可以直接复制一段完整公式，连同两端的分隔符一起复制，即可单独预览该公式。
 
 <img src="docs/media/notes.png" width="100%" alt="远程 Markdown 笔记和已渲染的公式">

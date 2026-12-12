@@ -28,7 +28,8 @@ struct MarkdownPreviewDocument: Sendable {
         let withDisplay = try Self.extractDisplayFormulas(from: source, tokens: &tokens)
         let markdown = try Self.extractInlineFormulas(from: withDisplay, tokens: &tokens)
         try Task.checkCancellation()
-        text = try AttributedString(markdown: markdown, options: .init(interpretedSyntax: .full))
+        text = try AttributedString(markdown: markdown, options: .init(
+            interpretedSyntax: .full, appliesSourcePositionAttributes: markdown.contains("![") || markdown.contains("<img")))
         self.tokens = tokens
     }
 

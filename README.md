@@ -41,6 +41,10 @@ Expand an image to zoom and pan over the original pixels. You can save a copy of
 
 ### Read your agent's notes with the formulas rendered
 
+Markdown previews show images from the same machine as the document. A relative path like `![Plot](figures/plot.png)` starts in the Markdown file’s directory, including when you open it over SSH. Reference links, embedded base64 images and standalone `<img src="…">` tags also work.
+
+To fetch an HTTP or HTTPS image, expand the preview and click **Load image**. To load web images whenever a document opens, enable **Settings → Media Preview → Automatically load web images in Markdown**. This lets image hosts receive requests from your Mac.
+
 Markdown previews render LaTeX display blocks written between `\[` and `\]`. You can also copy a single block, with its delimiters, to preview that formula on its own.
 
 <img src="docs/media/notes.png" width="100%" alt="A Markdown note from a remote machine with a rendered formula">

@@ -156,6 +156,48 @@ struct SSHFileTransferTests {
         }
     }
 
+    @Test func imageCacheIsScopedToTheConnectionAndRevalidatesMetadata() throws {
+        try withSFTPServer { client, root in
+            let original = root.appendingPathComponent("plot.png")
+            let destination = root.appendingPathComponent("copy.png")
+            let first = try MarkdownImageTests.png()
+            let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+            func update(_ bytes: Data, at date: Date) throws {
+                try bytes.write(to: original, options: .atomic)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: original.path)
+            }
+            func copy(_ sftp: SFTPClient) throws -> Bool {
+                let handle = try sftp.openRegularFile(original.path)
+                defer { try? sftp.close(handle) }
+                return try sftp.copyPreview(handle, path: original.path, to: destination, checkCancellation: {})
+            }
+            try update(first, at: timestamp)
+            #expect(try !copy(client))
+            try FileManager.default.removeItem(at: destination)
+            #expect(try copy(client))
+            #expect(try Data(contentsOf: destination) == first)
+            let image = try MarkdownImageSource.remoteImage(client: client, path: original.path,
+                                                            maxBytes: first.count, maxEdge: 240, check: {})
+            #expect(image.width == 240 && image.height == 120)
+            try withSFTPServer { other, _ in
+                let hit = try copy(other)
+                #expect(!hit)
+            }
+            let replacement = Data(repeating: 24, count: first.count)
+            try update(replacement, at: timestamp.addingTimeInterval(1))
+            #expect(try !copy(client))
+            #expect(try Data(contentsOf: destination) == replacement)
+            try update(Data([1, 2]), at: timestamp.addingTimeInterval(1))
+            #expect(try !copy(client))
+            try update(Data([3, 4]), at: Date())
+            #expect(try !copy(client))
+            #expect(try !copy(client))
+            #expect(try Data(contentsOf: destination) == Data([3, 4]))
+            try FileManager.default.removeItem(at: original)
+            #expect(throws: SFTPClient.Failure.self) { try copy(client) }
+        }
+    }
+
     @Test func downloadsPipelineMultipleRangesAndCheckLimitsBeforeCreatingFiles() throws {
         try withSFTPServer { client, root in
             let original = root.appendingPathComponent("large.png")

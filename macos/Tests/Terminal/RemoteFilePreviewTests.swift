@@ -19,6 +19,21 @@ struct RemoteFilePreviewTests {
         #expect(!panel.isVisible && !panel.isLoading)
     }
 
+    @MainActor @Test func firstPageKeepsProgressUntilTheFullDocumentArrives() throws {
+        let panel = MediaPreviewPanel()
+        defer { panel.close() }
+        let page = try MarkdownImageSource.thumbnail(MarkdownImageTests.png(), maxEdge: 808)
+        panel.showLoading()
+        panel.begin(filename: "report.pdf", destination: "lab", fallbackScreen: nil)
+        panel.showFirstPage(page)
+        #expect(panel.isLoading)
+        panel.showMedia(NSView())
+        #expect(!panel.isLoading)
+        panel.showLoading()
+        panel.showMessage("Failed to load")
+        #expect(!panel.isLoading)
+    }
+
     @Test func acceptsAnAbsoluteMediaPathWithLiteralUnicodeAndPunctuation() {
         let path = "/tmp/caf\u{e9} + @100%.png"
         #expect(MediaFilePreview.clipboardFilePath(from: path)?.path == path)

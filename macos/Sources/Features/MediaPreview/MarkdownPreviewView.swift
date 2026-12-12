@@ -14,19 +14,67 @@ enum MarkdownPreviewView {
         return NSColor(srgbRed: dark ? 0.15 : 0.96, green: dark ? 0.17 : 0.97, blue: dark ? 0.20 : 0.98, alpha: 1)
     }
 
-    static func make(document: MarkdownPreviewDocument) -> NSScrollView {
+    static func make(document: MarkdownPreviewDocument,
+                     automaticWebImages: Bool = UserDefaults.ghostty.bool(forKey: RemotePreviewSettings.webImagesKey)) -> NSScrollView {
         let scroll = PreviewTextScrollView(textInset: CGSize(width: 14, height: 10))
-        let layout = layout(document)
-        scroll.textView.textStorage?.setAttributedString(layout.text)
-        scroll.highlight(layout.highlights)
+        let loader = MarkdownImageLoader(automatic: automaticWebImages)
+        scroll.markdownImages = loader
+        let layout = Layout(document, loader: loader)
+
+        func finish(_ scroll: PreviewTextScrollView) {
+            layout.appendTable()
+            scroll.textView.textStorage?.setAttributedString(layout.result)
+            loader.start(in: scroll.textView)
+            scroll.highlight(layout.highlights)
+        }
+
+        if layout.advance() {
+            finish(scroll)
+        } else {
+            // Give AppKit regular opportunities to handle keystrokes while
+            // assembling long documents, especially ones with many equations.
+            scroll.textView.string = "Formatting Markdown…"
+            scroll.layoutTask = Task { [weak scroll] in
+                repeat {
+                    try? await Task.sleep(for: .milliseconds(1))
+                    guard !Task.isCancelled, scroll != nil else { return }
+                } while !layout.advance()
+                if let scroll { finish(scroll) }
+            }
+        }
         return scroll
     }
 
     static func attributedText(for document: MarkdownPreviewDocument) -> NSAttributedString {
-        layout(document).text
+        let layout = Layout(document, loader: MarkdownImageLoader(automatic: false))
+        while !layout.advance() {}
+        layout.appendTable()
+        return layout.result
     }
 
-    private static func layout(_ document: MarkdownPreviewDocument) -> (text: NSAttributedString, highlights: [CodeSyntaxHighlighter.Block]) {
+    @MainActor
+    private final class Layout {
+        let document: MarkdownPreviewDocument
+        let loader: MarkdownImageLoader
+        var runs: AttributedString.Runs.Iterator
+
+        init(_ document: MarkdownPreviewDocument, loader: MarkdownImageLoader) {
+            self.document = document
+            self.loader = loader
+            runs = document.text.runs.makeIterator()
+        }
+
+        func advance() -> Bool {
+            let deadline = ContinuousClock.now + .milliseconds(5)
+            var count = 0
+            while let run = runs.next() {
+                append(run)
+                count += 1
+                if count.isMultiple(of: 16), ContinuousClock.now >= deadline { return false }
+            }
+            return true
+        }
+
         let result = NSMutableAttributedString()
         var previousBlock: Int?
         var previousListItem: Int?
@@ -35,6 +83,29 @@ enum MarkdownPreviewView {
         var table: MarkdownPreviewTable?
         var highlights: [CodeSyntaxHighlighter.Block] = []
         var highlightBudget = 128 * 1024
+        private struct StyleKey: Hashable {
+            let kinds: [PresentationIntent.Kind]
+            let inline: InlinePresentationIntent?
+        }
+        private var styles: [StyleKey: [NSAttributedString.Key: Any]] = [:]
+
+        private func attributes(for components: [PresentationIntent.IntentType], inline: InlinePresentationIntent?,
+                                link: URL?) -> [NSAttributedString.Key: Any] {
+            let key = StyleKey(kinds: components.map(\.kind), inline: inline)
+            var attributes: [NSAttributedString.Key: Any]
+            if let cached = styles[key] {
+                attributes = cached
+            } else {
+                attributes = style(for: components.first?.kind, components: components, inline: inline)
+                // TextKit uses a distinct NSTextBlock for each fenced code block.
+                if case .codeBlock = components.first?.kind { return attributes }
+                if styles.count < 128 { styles[key] = attributes }
+            }
+            if let link, let scheme = link.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) {
+                attributes[.link] = link
+            }
+            return attributes
+        }
 
         func appendTable() {
             guard let finished = table else { return }
@@ -47,20 +118,26 @@ enum MarkdownPreviewView {
             endsWithNewline = true
         }
 
-        for run in document.text.runs {
-            let text = String(document.text[run.range].characters)
+        func append(_ run: AttributedString.Runs.Run) {
+            var text = String(document.text[run.range].characters)
+            var imageURL = run.imageURL
+            if let intent = run.inlinePresentationIntent, intent.contains(.inlineHTML) || intent.contains(.blockHTML),
+               let html = MarkdownImageSource.htmlImage(text) {
+                text = html.alt
+                imageURL = html.url
+            }
             let components = run.presentationIntent?.components ?? []
             let block = components.first
-            let attributes = style(for: block?.kind, components: components, inline: run.inlinePresentationIntent, link: run.link)
+            let attributes = attributes(for: components, inline: run.inlinePresentationIntent, link: run.link)
             if let position = MarkdownPreviewTable.Position(components) {
                 if table?.id != position.tableID {
                     appendTable()
                     table = MarkdownPreviewTable(position: position)
                 }
                 if let cell = table?.cell(at: position) {
-                    appendSegments(text, to: cell, document: document, attributes: attributes, images: &images)
+                    appendContent(text, imageURL: imageURL, to: cell, attributes: attributes)
                 }
-                continue
+                return
             }
 
             appendTable()
@@ -82,12 +159,21 @@ enum MarkdownPreviewView {
                 }
                 result.append(NSAttributedString(string: text, attributes: attributes))
             } else {
-                appendSegments(text, to: result, document: document, attributes: attributes, images: &images)
+                appendContent(text, imageURL: imageURL, to: result, attributes: attributes)
             }
             endsWithNewline = text.hasSuffix("\n")
         }
-        appendTable()
-        return (result, highlights)
+
+        private func appendContent(_ text: String, imageURL: URL?, to target: NSMutableAttributedString,
+                                   attributes: [NSAttributedString.Key: Any]) {
+            if let imageURL {
+                target.append(loader.placeholder(for: imageURL, alt: text, origin: document.origin, attributes: attributes))
+            } else if document.formulas.isEmpty {
+                target.append(NSAttributedString(string: text, attributes: attributes))
+            } else {
+                appendSegments(text, to: target, document: document, attributes: attributes, images: &images)
+            }
+        }
     }
 
     private static func appendSegments(
@@ -147,7 +233,7 @@ enum MarkdownPreviewView {
 
     private static func style(
         for kind: PresentationIntent.Kind?, components: [PresentationIntent.IntentType],
-        inline: InlinePresentationIntent?, link: URL?
+        inline: InlinePresentationIntent?
     ) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
@@ -199,9 +285,6 @@ enum MarkdownPreviewView {
                                                          .paragraphStyle: paragraph]
         if inline?.contains(.strikethrough) == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if inline?.contains(.code) == true { attributes[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.08) }
-        if let link, let scheme = link.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) {
-            attributes[.link] = link
-        }
         return attributes
     }
 }

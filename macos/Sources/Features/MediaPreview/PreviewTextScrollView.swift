@@ -5,6 +5,8 @@ final class PreviewTextScrollView: NSScrollView {
     // Native Markdown tables and block backgrounds use TextKit 1.
     let textView = NSTextView(usingTextLayoutManager: false)
     var didScroll: (() -> Void)?
+    var layoutTask: Task<Void, Never>?
+    var markdownImages: MarkdownImageLoader?
     private var highlightTask: Task<Void, Never>?
 
     init(textInset: CGSize) {
@@ -36,15 +38,16 @@ final class PreviewTextScrollView: NSScrollView {
     func highlight(_ blocks: [CodeSyntaxHighlighter.Block]) {
         highlightTask?.cancel()
         guard !blocks.isEmpty else { return }
-        highlightTask = Task { [weak textView] in
+        highlightTask = Task { [weak textView, weak markdownImages] in
             for block in blocks {
                 guard !Task.isCancelled, textView != nil else { return }
                 let tints = await CodeSyntaxHighlighter.tints(for: block.source, language: block.language)
                 guard !Task.isCancelled, let storage = textView?.textStorage else { return }
                 guard !tints.isEmpty else { continue }
+                let start = markdownImages?.currentOffset(block.location) ?? block.location
                 storage.beginEditing()
                 for tint in tints {
-                    let range = NSRange(location: block.location + tint.range.location, length: tint.range.length)
+                    let range = NSRange(location: start + tint.range.location, length: tint.range.length)
                     storage.addAttribute(.foregroundColor, value: tint.color, range: range)
                 }
                 storage.endEditing()
@@ -52,7 +55,10 @@ final class PreviewTextScrollView: NSScrollView {
         }
     }
 
-    deinit { highlightTask?.cancel() }
+    deinit {
+        layoutTask?.cancel()
+        highlightTask?.cancel()
+    }
 }
 
 @MainActor
