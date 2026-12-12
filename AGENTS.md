@@ -13,8 +13,8 @@ A file for [guiding coding agents](https://agents.md/).
   satisfy the app. Justify any higher minimum introduced by our own code.
 - Reuse Ghostty's Zig core, GTK, GLib/GIO and focused native libraries.
   Keep the production terminal independent of embedded scripting runtimes
-  and web views. Migrate the existing Python bridge out of the application
-  and do not expand it. Test tools and user shell commands are separate.
+  and web views. Ship the native GTK implementation in both DEB and Flatpak.
+  Test tools and user shell commands are separate.
 - Keep optional work off startup, input and rendering paths. Prefer events
   over polling. Avoid per-pane polling helpers and blocking the GTK thread.
   Bound concurrency, memory, queues and temporary storage. Cancel stale
