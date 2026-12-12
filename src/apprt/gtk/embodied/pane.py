@@ -14,9 +14,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .session import Session, Target, Unconfirmed
 from .rules import Rules, file_url, formula, selection
-from .preview import Preview
 
-ERRORS = (OSError, ValueError, subprocess.SubprocessError, Unconfirmed, GLib.Error)
+ERRORS = (OSError, ValueError, ImportError, subprocess.SubprocessError, Unconfirmed, GLib.Error)
 
 
 def background(work, done, failed):
@@ -291,6 +290,8 @@ class Pane:
         kind = kind or self.rules.renderer(path)
         if kind == "hidden":
             return
+        from .preview import Preview
+
         for pane in self.panes:
             if pane.preview:
                 pane.preview.close()

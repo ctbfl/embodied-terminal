@@ -11,12 +11,10 @@ from threading import Event
 
 import gi
 
-gi.require_version("WebKit", "6.0")
-from gi.repository import Gdk, GLib, Gtk, Pango, WebKit
+from gi.repository import Gdk, GLib, Gtk, Pango
 
-from . import document
 from .media import GdkPixbuf, Image, Playback, button
-from .rules import LIMIT
+from .rules import LANGUAGE, LIMIT
 from .session import HOST, Target
 from .sftp import open_remote
 
@@ -40,6 +38,7 @@ class Preview:
         self.cancel = Event()
         self.stack = ExitStack()
         self.window = self.media = self.remote = self.target = self.path = self.box = None
+        self.source = self.language = None
         self.origin = "Local"
         self.cwd = pane.surface().props.pwd
         self.overlay = pane.render().get_ancestor(Gtk.Overlay)
@@ -47,7 +46,8 @@ class Preview:
 
     def load(self):
         if self.kind == "formula":
-            return document.render("formula", self.text, self.name)
+            from .document import render
+            return render("formula", self.text, self.name)
         limit = LIMIT[self.kind]
         relative = not self.text.startswith(("/", "~/"))
         job = None if self.local else self.pane.session.resolve(relative and not self.cwd)
@@ -83,7 +83,12 @@ class Preview:
                 raw = source.read(limit + 1)
             if len(raw) > limit or b"\0" in raw:
                 raise ValueError("The file is too large or contains binary data")
-            return document.render(self.kind, raw.decode(), self.name)
+            if self.kind == "markdown":
+                from .document import render
+                return render("markdown", raw.decode(), self.name)
+            if self.kind == "code" and len(raw) <= 32768:
+                self.language = LANGUAGE.get(Path(self.name).suffix[1:].lower())
+            return raw.decode()
         if self.kind == "image":
             return GdkPixbuf.PixbufAnimation.new_from_file(str(self.path))
         if self.kind == "pdf":
@@ -138,17 +143,48 @@ class Preview:
         child.set_hexpand(True)
         self.content.append(child)
 
+    def text_view(self, text):
+        gi.require_version("GtkSource", "5")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, GtkSource
+
+        buffer = GtkSource.Buffer(enable_undo=False)
+        if self.language:
+            aliases = {"bash": "sh", "csharp": "c-sharp", "javascript": "js", "objectivec": "objc",
+                       "protobuf": "proto", "python": "python3"}
+            language = GtkSource.LanguageManager.get_default().get_language(aliases.get(self.language, self.language))
+            if not language:
+                # The GNOME runtime lacks some grammars, including GraphQL.
+                from .document import render
+                return self.web_view(render("code", text, self.name))
+            buffer.set_language(language)
+        dark = Adw.StyleManager.get_default().get_dark()
+        buffer.set_style_scheme(GtkSource.StyleSchemeManager.get_default().get_scheme(
+            "Adwaita-dark" if dark else "Adwaita"))
+        buffer.set_text(text)
+        self.source = GtkSource.View(buffer=buffer, editable=False, monospace=True, cursor_visible=False,
+                                     wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=12, right_margin=12,
+                                     top_margin=12, bottom_margin=12)
+        return Gtk.ScrolledWindow(child=self.source)
+
+    def web_view(self, html):
+        gi.require_version("WebKit", "6.0")
+        from gi.repository import WebKit
+        settings = WebKit.Settings(enable_media=False, auto_load_images=False,
+                                   enable_developer_extras=False, javascript_can_open_windows_automatically=False)
+        view = WebKit.WebView(settings=settings, network_session=WebKit.NetworkSession.new_ephemeral())
+        view.connect("decide-policy", self.policy)
+        view.load_html(html, Path(__file__).parent.as_uri() + "/")
+        return view
+
     def show(self, result):
         if not self.box:
             self.build()
         self.subtitle.set_label(self.origin)
-        if self.kind in ("formula", "text", "markdown", "code"):
-            settings = WebKit.Settings(enable_media=False, auto_load_images=False,
-                                       enable_developer_extras=False, javascript_can_open_windows_automatically=False)
-            view = WebKit.WebView(settings=settings, network_session=WebKit.NetworkSession.new_ephemeral())
-            view.connect("decide-policy", self.policy)
-            view.load_html(result, Path(__file__).parent.as_uri() + "/")
-            self.replace(view)
+        if self.kind in ("text", "code"):
+            self.replace(self.text_view(result))
+        elif self.kind in ("formula", "markdown"):
+            self.replace(self.web_view(result))
         elif self.kind == "pdf":
             self.picture = Gtk.Picture(paintable=result, can_shrink=True)
             self.replace(self.picture)
@@ -179,6 +215,7 @@ class Preview:
         self.pane.run(lambda: pdf_page(self.path, page), update, self.pane.alert)
 
     def policy(self, view, decision, kind):
+        from gi.repository import WebKit
         if kind == WebKit.PolicyDecisionType.RESPONSE:
             return False
         action = decision.get_navigation_action()
@@ -198,6 +235,8 @@ class Preview:
         self.replace(Gtk.Label(label=str(error), wrap=True, max_width_chars=40, margin_start=12, margin_end=12))
 
     def buttons(self):
+        if self.source:
+            self.source.set_show_line_numbers(self.window is not None)
         self.controls.set_visible(self.kind in ("audio", "video") or
                                   (self.window is not None and self.kind in ("image", "pdf")))
         self.save_button.set_visible(self.window is not None and bool(self.path or self.remote))
@@ -302,4 +341,7 @@ class Preview:
             self.overlay.remove_overlay(self.box)
         if self.media:
             self.media.stop()
+        if self.box and self.kind in ("text", "code", "formula", "markdown"):
+            self.content.remove(self.content.get_first_child())
+            self.source = None
         self.pane.dismiss(self)
