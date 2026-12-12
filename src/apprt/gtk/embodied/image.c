@@ -65,7 +65,7 @@ void pdf_close(Pdf *pdf, GCancellable *stop) {
     }
 }
 
-static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second, gboolean jpeg,
+static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second, const char *format,
                           GCancellable *stop, GError **error) {
     if (!pdf->child) {
         g_autofree char *exe = g_file_read_link("/proc/self/exe", error);
@@ -73,7 +73,7 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
         g_autofree char *bin = g_path_get_dirname(exe);
         g_autofree char *helper = g_build_filename(bin, "..", "libexec", "embodied-decoder", NULL);
         pdf->child = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
-                                      error, helper, jpeg ? "jpeg" : "pdf", NULL);
+                                      error, helper, format, NULL);
         if (!pdf->child) return NULL;
         pdf->cancel_id = g_cancellable_connect(stop, G_CALLBACK(interrupt), pdf->child, NULL);
         GOutputStream *input = g_subprocess_get_stdin_pipe(pdf->child);
@@ -92,6 +92,7 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
     if (n != sizeof header || !header[0] || !header[1] || !header[2] ||
         (guint64)header[0] * header[1] > PIXEL_LIMIT)
         return invalid(error, "Document or image could not be decoded within the preview limits");
+    gboolean jpeg = !strcmp(format, "jpeg");
     guint stride = header[0] * (jpeg ? 3 : 4);
     gsize size = stride * header[1];
     g_autofree guint8 *pixels = g_malloc(size);
@@ -104,7 +105,7 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
 }
 GdkTexture *pdf_render(Pdf *pdf, GBytes *bytes, guint page, guint edge, GCancellable *stop,
                        GError **error) {
-    return render(pdf, bytes, page, edge, FALSE, stop, error);
+    return render(pdf, bytes, page, edge, "pdf", stop, error);
 }
 
 void image_clear(Image *img) {
@@ -131,13 +132,50 @@ static gboolean simple_jpeg(const guint8 *buf, gsize n, Image *img) {
     }
     return FALSE;
 }
+
+static guint32 png_uint(const guint8 *p) {
+    guint32 n;
+    memcpy(&n, p, sizeof n);
+    return GUINT32_FROM_BE(n);
+}
+
+// Only route ordinary 8-bit stills to Cairo. Keep animation, orientation
+// and color management with Glycin. Chunk lengths exclude type and CRC.
+static gboolean simple_png(const guint8 *buf, gsize n, Image *img) {
+    if (n < 33 || memcmp(buf, "\x89PNG\r\n\x1a\n", 8) || png_uint(buf + 8) != 13 ||
+        memcmp(buf + 12, "IHDR", 4) || buf[24] != 8)
+        return FALSE;
+    guint32 width = png_uint(buf + 16), height = png_uint(buf + 20);
+    if (!width || !height || width > 32767 || height > 32767 || (guint64)width * height > PIXEL_LIMIT)
+        return FALSE;
+    // EXIF may follow the image data. Skip payloads without copying them.
+    gboolean data = FALSE;
+    for (gsize p = 33; n - p >= 12;) {
+        gsize len = png_uint(buf + p);
+        if (len > n - p - 12) return FALSE;
+        const guint8 *type = buf + p + 4;
+        if (!memcmp(type, "IDAT", 4)) data = TRUE;
+        if (!memcmp(type, "IEND", 4) && data && !len) {
+            img->width = width;
+            img->height = height;
+            return TRUE;
+        }
+        if (!memcmp(type, "acTL", 4) || !memcmp(type, "iCCP", 4) || !memcmp(type, "eXIf", 4) ||
+            !memcmp(type, "gAMA", 4) || !memcmp(type, "cHRM", 4) || !memcmp(type, "cICP", 4))
+            return FALSE;
+        p += 12 + len;
+    }
+    return FALSE;
+}
+
 gboolean image_decode(Image *img, GBytes *bytes, int w, int h, GCancellable *stop, GError **error) {
     if (g_cancellable_set_error_if_cancelled(stop, error)) return FALSE;
     gsize n;
     const guint8 *buf = g_bytes_get_data(bytes, &n);
-    if (simple_jpeg(buf, n, img)) {
+    const char *format = simple_jpeg(buf, n, img) ? "jpeg" : simple_png(buf, n, img) ? "png" : NULL;
+    if (format) {
         Pdf job = {0};
-        img->texture = render(&job, bytes, w, h, TRUE, stop, error);
+        img->texture = render(&job, bytes, w, h, format, stop, error);
         pdf_close(&job, stop);
         return img->texture != NULL;
     }

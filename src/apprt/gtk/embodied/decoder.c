@@ -1,4 +1,4 @@
-// Separate PDF/JPEG process. Only the requested pixels cross the pipe.
+// Separate PDF and image decoder. Only the requested pixels cross the pipe.
 // Reuse the Poppler document for all page changes in this preview.
 #include <poppler.h>
 #include <turbojpeg.h>
@@ -79,6 +79,47 @@ static int jpeg(GBytes *bytes) {
     return write_pixels(width, height, 1, pixels, 3) ? 0 : 1;
 }
 
+typedef struct {
+    const guint8 *data;
+    gsize remaining;
+} PngInput;
+
+static cairo_status_t read_png(void *closure, unsigned char *out, unsigned length) {
+    PngInput *input = closure;
+    if (length > input->remaining) return CAIRO_STATUS_READ_ERROR;
+    memcpy(out, input->data, length);
+    input->data += length;
+    input->remaining -= length;
+    return CAIRO_STATUS_SUCCESS;
+}
+
+static int png(GBytes *bytes) {
+    guint32 req[2];
+    if (fread(req, sizeof req, 1, stdin) != 1 || !req[0] || !req[1]) return 1;
+    PngInput input;
+    input.data = g_bytes_get_data(bytes, &input.remaining);
+    cairo_surface_t *source = cairo_image_surface_create_from_png_stream(read_png, &input);
+    int w = cairo_image_surface_get_width(source), h = cairo_image_surface_get_height(source);
+    if (cairo_surface_status(source) || w <= 0 || h <= 0 || (guint64)w * h > 16 * 1024 * 1024) return 1;
+    double factor = MIN(1., MIN((double)req[0] / w, (double)req[1] / h));
+    int width = MAX(1, (int)round(w * factor)), height = MAX(1, (int)round(h * factor));
+    // Convert both RGB24 and transparent PNGs to native premultiplied ARGB.
+    cairo_surface_t *result = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    cairo_t *cr = cairo_create(result);
+    cairo_scale(cr, (double)width / w, (double)height / h);
+    cairo_set_source_surface(cr, source, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_paint(cr);
+    cairo_surface_flush(result);
+    gboolean ok =
+        !cairo_status(cr) && write_pixels(width, height, 1, cairo_image_surface_get_data(result), 4);
+    cairo_destroy(cr);
+    cairo_surface_destroy(result);
+    cairo_surface_destroy(source);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     const struct rlimit memory = {1024ul * 1024 * 1024, 1024ul * 1024 * 1024};
@@ -87,5 +128,8 @@ int main(int argc, char **argv) {
     if (fread(&size, 4, 1, stdin) != 1 || !size || size > 100 * 1024 * 1024) return 1;
     g_autoptr(GBytes) bytes = g_bytes_new_take(g_malloc(size), size);
     if (fread((void *)g_bytes_get_data(bytes, NULL), size, 1, stdin) != 1) return 1;
-    return !strcmp(argv[1], "pdf") ? pdf(bytes) : jpeg(bytes);
+    if (!strcmp(argv[1], "pdf")) return pdf(bytes);
+    if (!strcmp(argv[1], "jpeg")) return jpeg(bytes);
+    if (!strcmp(argv[1], "png")) return png(bytes);
+    return 1;
 }

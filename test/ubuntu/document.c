@@ -189,6 +189,42 @@ static void wide_table(void) {
     gtk_window_destroy(window);
 }
 
+static void png_preview(gboolean alpha) {
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "预览.png", NULL);
+    cairo_surface_t *png =
+        cairo_image_surface_create(alpha ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24, 960, 640);
+    cairo_t *cr = cairo_create(png);
+    cairo_set_source_rgba(cr, 1, 0, 0, alpha ? 0.5 : 1);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    g_assert_cmpint(cairo_surface_write_to_png(png, path), ==, CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(png);
+
+    g_autoptr(GCancellable) stop = g_cancellable_new();
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) bytes = read_file(path, NULL, MEDIA_LIMIT, FALSE, NULL, stop, &error);
+    g_assert_no_error(error);
+    Image img = {0};
+    g_assert_true(image_decode(&img, bytes, 500, 200, stop, &error));
+    g_assert_no_error(error);
+    g_assert_null(img.animation);
+    g_assert_cmpint(img.width, ==, 960);
+    g_assert_cmpint(img.height, ==, 640);
+    g_assert_cmpint(gdk_texture_get_width(img.texture), ==, 300);
+    g_assert_cmpint(gdk_texture_get_height(img.texture), ==, 200);
+    g_autofree guint32 *pixels = g_new(guint32, 300 * 200);
+    gdk_texture_download(img.texture, (guchar *)pixels, 300 * 4);
+    g_assert_cmphex(pixels[100 * 300 + 150], ==, alpha ? 0x80800000 : 0xffff0000);
+    image_clear(&img);
+
+    // Reuse the encoded bytes on zoom, never upscale past actual pixels.
+    g_assert_true(image_decode(&img, bytes, 1200, 1200, stop, &error));
+    g_assert_no_error(error);
+    g_assert_cmpint(gdk_texture_get_width(img.texture), ==, 960);
+    g_assert_cmpint(gdk_texture_get_height(img.texture), ==, 640);
+    image_clear(&img);
+}
+
 static void decoder(void) {
     g_autofree char *path = g_build_filename(g_get_tmp_dir(), "two.pdf", NULL);
     cairo_surface_t *pdf = cairo_pdf_surface_create(path, 320, 240);
@@ -278,6 +314,8 @@ int main(void) {
     wide_table();
     image_cache();
     decoder();
+    png_preview(FALSE);
+    png_preview(TRUE);
     const char *formulas[] = {"$$x^3$$", "$\\frac{1}{2}$", "\\[x+1\\]"};
     for (size_t i = 0; i < G_N_ELEMENTS(formulas); ++i) {
         g_autoptr(GtkTextView) math = render("formula", formulas[i]);
