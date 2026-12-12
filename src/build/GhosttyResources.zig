@@ -261,6 +261,14 @@ fn addLinuxAppResources(
             .dest_dir = .{ .override = .{ .custom = "libexec" } },
         });
         try steps.append(b.allocator, &install_decoder.step);
+
+        // Keep the Markdown font and its license private to the reader.
+        const fonts = b.addInstallDirectory(.{
+            .source_dir = b.path("src/apprt/gtk/embodied/fonts"),
+            .install_dir = .prefix,
+            .install_subdir = "share/ghostty/fonts",
+        });
+        try steps.append(b.allocator, &fonts.step);
     }
     const languages = b.addInstallDirectory(.{
         .source_dir = b.path("src/apprt/gtk/embodied"),

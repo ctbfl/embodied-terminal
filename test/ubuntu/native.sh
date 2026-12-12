@@ -4,6 +4,8 @@ set -euo pipefail
 : "${TMPDIR:?set TMPDIR to the test output directory}"
 root=src/apprt/gtk/embodied
 mkdir -p "$TMPDIR"/{bin,libexec}
+mkdir -p "$TMPDIR/share/ghostty"
+ln -sfn "$PWD/$root/fonts" "$TMPDIR/share/ghostty/fonts"
 flags=(-std=gnu17 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations
        -ffunction-sections -Wl,--gc-sections)
 cc "${flags[@]}" -o "$TMPDIR/libexec/embodied-decoder" "$root/decoder.c" \

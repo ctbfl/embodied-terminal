@@ -42,6 +42,8 @@ jobs:
             --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env="TMPDIR=$TMPDIR" \
             --filesystem="$TMPDIR" --build-dir="$src" "$TMPDIR/sdk" bash test/ubuntu/native.sh
           test -x "$TMPDIR/app/files/libexec/embodied-decoder"
+          cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf "$TMPDIR/app/files/share/ghostty/fonts/NotoSansSC.ttf"
+          test -s "$TMPDIR/app/files/share/ghostty/fonts/OFL.txt"
           test -z "$(find "$TMPDIR/app/files" -name '*.py' -print -quit)"
           if readelf -d "$TMPDIR/app/files/bin/ghostty" | grep -i libpython; then exit 1; fi
           xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
@@ -95,6 +97,8 @@ jobs:
           export PKG_CONFIG_PATH="$native/lib/pkgconfig"
           xvfb-run -a env GTK_A11Y=none LD_LIBRARY_PATH=/usr/lib/embodied-terminal/lib bash test/ubuntu/native.sh
           test -x /usr/lib/embodied-terminal/libexec/embodied-decoder
+          cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf /usr/lib/embodied-terminal/share/ghostty/fonts/NotoSansSC.ttf
+          test -s /usr/lib/embodied-terminal/share/ghostty/fonts/OFL.txt
           test -z "$(find /usr/lib/embodied-terminal -name '*.py' -print -quit)"
           if ldd /usr/bin/embodied-terminal | grep -i libpython; then exit 1; fi
           export GHOSTTY_RESOURCES_DIR=/stale/ghostty/share/ghostty
