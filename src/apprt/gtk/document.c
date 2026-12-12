@@ -13,6 +13,9 @@ typedef struct {
     GCancellable *cancel;
     GTask *document;
     guint idle;
+    gboolean markdown;
+    GtkTextTag *body;
+    gboolean compact;
     char *directory;
     Session *session;
 } EmbodiedDocument;
@@ -22,6 +25,7 @@ G_DEFINE_FINAL_TYPE(EmbodiedDocument, embodied_document, GTK_TYPE_TEXT_VIEW)
 enum { PROP_MARKDOWN = 1, PROP_FORMULA, PROP_TEXT };
 
 #define READER_FONT "Noto Sans SC"
+enum { READER_MARGIN = 22, COMPACT_WIDTH = 520, BLOCK_GAP = 14 };
 
 typedef enum {
     BOLD,
@@ -30,6 +34,8 @@ typedef enum {
     MONO,
     QUOTE,
     HEADING,
+    RULE,
+    ITEM,
     LINK,
     TABLE,
     CODE_BLOCK,
@@ -117,6 +123,7 @@ typedef struct {
     gsize row_byte;
     PangoFontMap *fonts;
     PangoFontDescription *font;
+    double dpi;
     PangoLayout *measure;
     MD_ALIGN align[128];
     int cell_start, columns;
@@ -252,6 +259,7 @@ static int equation(Document *d, const char *tex) {
 static int measure_cell(Document *d, const char *text) {
     if (!d->measure) {
         PangoContext *context = pango_font_map_create_context(d->fonts);
+        pango_cairo_context_set_resolution(context, d->dpi);
         d->measure = pango_layout_new(context);
         g_object_unref(context);
         pango_layout_set_font_description(d->measure, d->font);
@@ -324,6 +332,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
         break;
     case MD_BLOCK_LI: {
         newline(d);
+        if (begin(d, ITEM, NULL)) return 1;
         for (int i = 1; i < d->list_depth; ++i)
             append(d, "  ", 2);
         guint *n = &d->lists[d->list_depth - 1];
@@ -335,7 +344,9 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
         break;
     }
     case MD_BLOCK_HR:
-        append(d, "────────────\n", -1);
+        if (begin(d, RULE, NULL)) return 1;
+        append(d, "\n", 1);
+        end(d);
         break;
     case MD_BLOCK_TABLE:
         d->columns = ((MD_BLOCK_TABLE_DETAIL *)detail)->col_count;
@@ -384,6 +395,9 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
         newline(d);
         break;
     case MD_BLOCK_LI:
+        end(d);
+        newline(d);
+        break;
     case MD_BLOCK_P:
         newline(d);
         break;
@@ -399,7 +413,7 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
     case MD_BLOCK_TABLE: {
         Range *table = end(d);
         table->tabs = pango_tab_array_new(d->columns, TRUE);
-        int x = 10;
+        int x = 13;
         for (int i = 0; i < d->columns; ++i) {
             int width = MAX(42, d->widths[i] + 6);
             PangoTabAlign align = PANGO_TAB_LEFT;
@@ -413,9 +427,9 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
                 pos += width;
             }
             pango_tab_array_set_tab(table->tabs, i, align, pos);
-            x += width + 22;
+            x += width + 26;
         }
-        table->table_width = x;
+        table->table_width = x - 13;
         // Nested media must keep its marks in this buffer.
         for (guint i = d->stack[d->depth] + 1; i < d->ranges->len; i++) {
             Style style = g_array_index(d->ranges, Range, i).style;
@@ -523,8 +537,10 @@ static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
     }
     switch (type) {
     case MD_TEXT_BR:
-    case MD_TEXT_SOFTBR:
         append(d, "\n", 1);
+        break;
+    case MD_TEXT_SOFTBR:
+        append(d, " ", 1);
         break;
     case MD_TEXT_LATEXMATH:
         g_string_append_len(d->math, s, size);
@@ -731,6 +747,7 @@ static void table_height(GtkAdjustment *adjustment, GtkScrolledWindow *scroll) {
 }
 
 static void reader_fonts(GtkTextView *view, PangoFontMap *fonts) {
+    ((EmbodiedDocument *)view)->markdown = TRUE;
     gtk_widget_set_font_map(GTK_WIDGET(view), fonts);
     // A mapped GtkTextView already has two separate layout contexts.
     // Changing the widget map alone only updates its default context.
@@ -748,13 +765,12 @@ static void scroll_table(GtkTextView *view, Range *r, GtkTextIter *a, GtkTextIte
     gtk_text_buffer_get_start_iter(copy, &start);
     gtk_text_iter_backward_char(b);
     gtk_text_buffer_insert_range(copy, &start, a, b);
-    GtkWidget *grid = gtk_text_view_new_with_buffer(copy);
+    GtkWidget *grid = g_object_new(embodied_document_get_type(), "buffer", copy, NULL);
     reader_fonts(GTK_TEXT_VIEW(grid), gtk_widget_get_font_map(GTK_WIDGET(view)));
-    gtk_text_view_set_editable(GTK_TEXT_VIEW(grid), FALSE);
-    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(grid), FALSE);
-    GtkGesture *click = gtk_gesture_click_new();
-    g_signal_connect(click, "released", G_CALLBACK(open_link), grid);
-    gtk_widget_add_controller(grid, GTK_EVENT_CONTROLLER(click));
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(grid), 0);
+    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(grid), 0);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(grid), 0);
+    gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(grid), 0);
     r->scroll = gtk_scrolled_window_new();
     GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(r->scroll);
     gtk_scrolled_window_set_policy(scroll, GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
@@ -893,6 +909,16 @@ static void schedule(EmbodiedDocument *self) {
         self->idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, visible_work, self, NULL);
 }
 
+static void size_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    EmbodiedDocument *self = (EmbodiedDocument *)widget;
+    gboolean compact = width < COMPACT_WIDTH;
+    if (self->body && compact != self->compact) {
+        self->compact = compact;
+        g_object_set(self->body, "scale", compact ? .875 : 1., NULL);
+    }
+    GTK_WIDGET_CLASS(embodied_document_parent_class)->size_allocate(widget, width, height, baseline);
+}
+
 static void mapped(GtkWidget *widget) {
     GTK_WIDGET_CLASS(embodied_document_parent_class)->map(widget);
     EmbodiedDocument *self = (EmbodiedDocument *)widget;
@@ -906,7 +932,72 @@ static void mapped(GtkWidget *widget) {
     schedule(self);
 }
 
-static GtkTextTag *code_font(GtkTextView *view, GtkTextBuffer *buffer) {
+// Keep decoration out of the text buffer. GTK supplies the actual visible
+// paragraph bounds after wrapping, zoom, font substitution and inline media.
+static void snapshot_layer(GtkTextView *view, GtkTextViewLayer layer, GtkSnapshot *snapshot) {
+    if (layer != GTK_TEXT_VIEW_LAYER_BELOW_TEXT || !((EmbodiedDocument *)view)->markdown) return;
+    GdkRectangle rect;
+    gtk_text_view_get_visible_rect(view, &rect);
+    int left = gtk_text_view_get_left_margin(view);
+    int width = rect.width - left - gtk_text_view_get_right_margin(view);
+    if (width <= 0) return;
+    GdkRGBA ink;
+    gtk_widget_get_color(GTK_WIDGET(view), &ink);
+    GdkRGBA edge = ink, fill = ink;
+    edge.alpha = .16;
+    fill.alpha = .06;
+    GdkRGBA code = {0, 0, 0, ink.red > .5 ? .25 : .045};
+    GtkTextIter row;
+    gtk_text_view_get_line_at_y(view, &row, rect.y, NULL);
+    while (!gtk_text_iter_is_end(&row)) {
+        int y, h;
+        gtk_text_view_get_line_yrange(view, &row, &y, &h);
+        if (h <= 0 || y >= rect.y + rect.height) break;
+        GtkTextIter next = row;
+        gtk_text_iter_forward_line(&next);
+        g_autoptr(GSList) tags = gtk_text_iter_get_tags(&row);
+        for (GSList *t = tags; t; t = t->next) {
+            GtkTextTag *tag = t->data;
+            switch (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(tag), "decoration"))) {
+            case HEADING:
+            case RULE:
+                gtk_snapshot_append_color(snapshot, &edge,
+                                          &GRAPHENE_RECT_INIT(left, y + h - 16, width, 1));
+                break;
+            case QUOTE:
+                gtk_snapshot_append_color(snapshot, &edge,
+                                          &GRAPHENE_RECT_INIT(left, y, 4, h - 4));
+                break;
+            case TABLE: {
+                int w = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(tag), "table-width"));
+                int row_height = h - (gtk_text_iter_has_tag(&next, tag) ? 0 : BLOCK_GAP);
+                if (gtk_text_iter_starts_tag(&row, tag))
+                    gtk_snapshot_append_color(snapshot, &fill,
+                                              &GRAPHENE_RECT_INIT(left, y, w, row_height));
+                gtk_snapshot_append_color(snapshot, &edge,
+                                          &GRAPHENE_RECT_INIT(left, y + row_height - 1, w, 1));
+                break;
+            }
+            case CODE_BLOCK: {
+                gboolean first = gtk_text_iter_starts_tag(&row, tag);
+                gboolean last = !gtk_text_iter_has_tag(&next, tag);
+                graphene_rect_t box = GRAPHENE_RECT_INIT(left, y, width, h - (last ? BLOCK_GAP : 0));
+                GskRoundedRect clip;
+                graphene_size_t radius = GRAPHENE_SIZE_INIT(7, 7), flat = GRAPHENE_SIZE_INIT(0, 0);
+                graphene_size_t *top = first ? &radius : &flat, *bottom = last ? &radius : &flat;
+                gsk_rounded_rect_init(&clip, &box, top, top, bottom, bottom);
+                gtk_snapshot_push_rounded_clip(snapshot, &clip);
+                gtk_snapshot_append_color(snapshot, &code, &box);
+                gtk_snapshot_pop(snapshot);
+                break;
+            }
+            }
+        }
+        row = next;
+    }
+}
+
+static char *code_font(GtkTextView *view) {
     // Resolve the generic alias first. Otherwise Fontconfig can prefer
     // the explicit proportional fallback even for ASCII code.
     PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(view));
@@ -915,9 +1006,7 @@ static GtkTextTag *code_font(GtkTextView *view, GtkTextBuffer *buffer) {
     pango_font_description_set_family(request, "monospace");
     g_autoptr(PangoFont) font = pango_context_load_font(context, request);
     g_autoptr(PangoFontDescription) actual = pango_font_describe(font);
-    g_autofree char *families =
-        g_strconcat(pango_font_description_get_family(actual), ", " READER_FONT, NULL);
-    return gtk_text_buffer_create_tag(buffer, NULL, "family", families, NULL);
+    return g_strconcat(pango_font_description_get_family(actual), ", " READER_FONT, NULL);
 }
 
 static void display(GObject *source, GAsyncResult *result, gpointer data) {
@@ -934,22 +1023,30 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
     if (d->fonts) reader_fonts(view, d->fonts);
     gtk_text_buffer_set_text(buffer, d->text->str, d->text->len);
     if (d->fonts) {
-        GtkTextTag *body = gtk_text_buffer_create_tag(buffer, NULL, "font-desc", d->font, NULL);
+        EmbodiedDocument *self = (EmbodiedDocument *)view;
+        self->compact = gtk_widget_get_width(GTK_WIDGET(view)) < COMPACT_WIDTH;
+        self->body = gtk_text_buffer_create_tag(buffer, NULL, "font-desc", d->font,
+                                               "scale", self->compact ? .875 : 1., NULL);
         GtkTextIter start, end;
         gtk_text_buffer_get_bounds(buffer, &start, &end);
-        gtk_text_buffer_apply_tag(buffer, body, &start, &end);
+        gtk_text_buffer_apply_tag(buffer, self->body, &start, &end);
     }
     GtkTextTag *tags[N_STYLES] = {
         [BOLD] = gtk_text_buffer_create_tag(buffer, NULL, "weight", PANGO_WEIGHT_BOLD, NULL),
         [ITALIC] = gtk_text_buffer_create_tag(buffer, NULL, "style", PANGO_STYLE_ITALIC, NULL),
         [STRIKE] = gtk_text_buffer_create_tag(buffer, NULL, "strikethrough", TRUE, NULL),
-        [QUOTE] = gtk_text_buffer_create_tag(buffer, NULL, "left-margin", 28, "style",
-                                             PANGO_STYLE_ITALIC, NULL),
+        [QUOTE] = gtk_text_buffer_create_tag(buffer, NULL, "left-margin", READER_MARGIN + 20,
+                                             "pixels-below-lines", 6, "foreground",
+                                             d->dark ? "#b3b9c3" : "#59636e", NULL),
+        [RULE] = gtk_text_buffer_create_tag(buffer, NULL, "scale", .6, NULL),
+        [ITEM] = gtk_text_buffer_create_tag(buffer, NULL, "left-margin", READER_MARGIN + 24,
+                                            "indent", -18, "pixels-below-lines", 5, NULL),
     };
-    // Keep the macOS reader's hierarchy relative to its 14pt body text.
-    const double sizes[] = {23, 20, 17, 15};
+    g_object_set_data(G_OBJECT(tags[QUOTE]), "decoration", GINT_TO_POINTER(QUOTE));
+    g_object_set_data(G_OBJECT(tags[RULE]), "decoration", GINT_TO_POINTER(RULE));
+    const double sizes[] = {2, 1.5, 1.25, 1, .9, .85};
     GtkTextTag *headings[G_N_ELEMENTS(sizes)] = {0};
-    GtkTextTag *header = NULL, *alternate = NULL;
+    GtkTextTag *code_top = NULL, *code_bottom = NULL;
     g_string_free(d->text, TRUE);
     d->text = NULL;
     for (guint i = 0; i < d->ranges->len; ++i) {
@@ -957,17 +1054,36 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         GtkTextIter a, b;
         gtk_text_buffer_get_iter_at_offset(buffer, &a, r->start);
         gtk_text_buffer_get_iter_at_offset(buffer, &b, r->end);
-        if ((r->style == MONO || r->style == CODE_BLOCK) && !tags[MONO])
-            tags[MONO] = code_font(view, buffer);
+        if ((r->style == MONO || r->style == CODE_BLOCK) && !tags[MONO]) {
+            g_autofree char *family = code_font(view);
+            GdkRGBA tint = d->dark ? (GdkRGBA){1, 1, 1, .10} : (GdkRGBA){0, 0, 0, .07};
+            tags[MONO] = gtk_text_buffer_create_tag(buffer, NULL, "family", family, "scale", .9,
+                                                     "background-rgba", &tint, NULL);
+            tags[CODE_BLOCK] = gtk_text_buffer_create_tag(
+                buffer, NULL, "family", family, "scale", .875, "left-margin", READER_MARGIN + 16,
+                "right-margin", READER_MARGIN + 16, "pixels-above-lines", 1,
+                "pixels-below-lines", 1, "pixels-inside-wrap", 2, NULL);
+            g_object_set_data(G_OBJECT(tags[CODE_BLOCK]), "decoration", GINT_TO_POINTER(CODE_BLOCK));
+            code_top = gtk_text_buffer_create_tag(buffer, NULL, "pixels-above-lines", 13, NULL);
+            code_bottom =
+                gtk_text_buffer_create_tag(buffer, NULL, "pixels-below-lines", 13 + BLOCK_GAP, NULL);
+        }
         GtkTextTag *tag = tags[r->style];
         switch (r->style) {
         case HEADING: {
             guint level = MIN(r->level, G_N_ELEMENTS(headings)) - 1;
-            if (!headings[level])
+            if (!headings[level]) {
                 headings[level] = gtk_text_buffer_create_tag(
-                    buffer, NULL, "scale", sizes[level] / 14, "weight", PANGO_WEIGHT_SEMIBOLD,
-                    "pixels-above-lines", 9, "pixels-below-lines", 6, NULL);
+                    buffer, NULL, "scale", sizes[level], "weight", PANGO_WEIGHT_SEMIBOLD,
+                    "pixels-above-lines", 10, "pixels-below-lines", level < 2 ? 22 : 12, NULL);
+                if (level < 2)
+                    g_object_set_data(G_OBJECT(headings[level]), "decoration", GINT_TO_POINTER(HEADING));
+            }
             tag = headings[level];
+            if (!r->start)
+                gtk_text_buffer_apply_tag(
+                    buffer, gtk_text_buffer_create_tag(buffer, NULL, "pixels-above-lines", 0, NULL),
+                    &a, &b);
             break;
         }
         case MATH:
@@ -979,7 +1095,12 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
                 g_ptr_array_add(d->deferred, r);
             }
             if (r->style == CODE_BLOCK) {
-                tag = tags[MONO];
+                if (r->start == r->end) continue;
+                GtkTextIter first_end = a, last = b;
+                gtk_text_iter_forward_line(&first_end);
+                gtk_text_iter_backward_line(&last);
+                gtk_text_buffer_apply_tag(buffer, code_top, &a, &first_end);
+                gtk_text_buffer_apply_tag(buffer, code_bottom, &last, &b);
                 break;
             }
             if (r->image) {
@@ -998,26 +1119,18 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
             g_object_set_data_full(G_OBJECT(tag), "href", g_strdup(r->detail), g_free);
             break;
         case TABLE: {
-            if (!header) {
-                GdkRGBA tint = d->dark ? (GdkRGBA){1, 1, 1, .13} : (GdkRGBA){0, 0, 0, .085};
-                header =
-                    gtk_text_buffer_create_tag(buffer, NULL, "paragraph-background-rgba", &tint, NULL);
-                tint.alpha *= .4;
-                alternate =
-                    gtk_text_buffer_create_tag(buffer, NULL, "paragraph-background-rgba", &tint, NULL);
-            }
             tag = gtk_text_buffer_create_tag(buffer, NULL, "tabs", r->tabs,
-                                             "pixels-above-lines", 4, "pixels-below-lines", 4,
+                                             "pixels-above-lines", 6, "pixels-below-lines", 6,
                                              "wrap-mode", GTK_WRAP_NONE, NULL);
-            GtkTextIter row = a;
-            for (int line = 0; line < 512 && gtk_text_iter_compare(&row, &b) < 0; line++) {
-                GtkTextIter next = row;
-                gtk_text_iter_forward_line(&next);
-                if (!(line % 2))
-                    gtk_text_buffer_apply_tag(buffer, line ? alternate : header, &row, &next);
-                row = next;
-            }
             if (r->table_width > 0) {
+                GtkTextIter last = b;
+                gtk_text_iter_backward_line(&last);
+                gtk_text_buffer_apply_tag(
+                    buffer, gtk_text_buffer_create_tag(buffer, NULL, "pixels-below-lines",
+                                                       6 + BLOCK_GAP, NULL),
+                    &last, &b);
+                g_object_set_data(G_OBJECT(tag), "decoration", GINT_TO_POINTER(TABLE));
+                g_object_set_data(G_OBJECT(tag), "table-width", GINT_TO_POINTER(r->table_width));
                 if (!d->deferred) d->deferred = g_ptr_array_new();
                 r->mark = gtk_text_buffer_create_mark(buffer, NULL, &a, TRUE);
                 g_ptr_array_add(d->deferred, r);
@@ -1069,8 +1182,20 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
         PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(self));
         d->font = pango_font_description_copy(pango_context_get_font_description(context));
         pango_font_description_set_family(d->font, READER_FONT);
-        gtk_text_view_set_pixels_inside_wrap(GTK_TEXT_VIEW(self), 2);
-        gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(self), 6);
+        d->dpi = pango_cairo_context_get_resolution(context);
+        // Scale the desktop text size, including its accessibility settings.
+        double size = pango_font_description_get_size(d->font) * 1.2;
+        if (pango_font_description_get_size_is_absolute(d->font))
+            pango_font_description_set_absolute_size(d->font, size);
+        else
+            pango_font_description_set_size(d->font, (int)round(size));
+        GtkTextView *view = GTK_TEXT_VIEW(self);
+        gtk_text_view_set_left_margin(view, READER_MARGIN);
+        gtk_text_view_set_right_margin(view, READER_MARGIN);
+        gtk_text_view_set_top_margin(view, 18);
+        gtk_text_view_set_bottom_margin(view, 28);
+        gtk_text_view_set_pixels_inside_wrap(view, 3);
+        gtk_text_view_set_pixels_below_lines(view, BLOCK_GAP);
     }
     d->dark = adw_style_manager_get_dark(adw_style_manager_get_default());
     d->formula = id == PROP_FORMULA;
@@ -1099,6 +1224,8 @@ static void dispose(GObject *object) {
 static void embodied_document_class_init(EmbodiedDocumentClass *klass) {
     GObjectClass *object = G_OBJECT_CLASS(klass);
     GTK_WIDGET_CLASS(klass)->map = mapped;
+    GTK_WIDGET_CLASS(klass)->size_allocate = size_allocate;
+    GTK_TEXT_VIEW_CLASS(klass)->snapshot_layer = snapshot_layer;
     object->set_property = set_source;
     object->dispose = dispose;
     g_object_class_install_property(object, PROP_MARKDOWN,

@@ -640,6 +640,13 @@ static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
                                                           : v->kind == TEXT   ? "text"
                                                                               : "formula",
                                                           text, v->path, &v->session);
+        if (v->kind == MARKDOWN) {
+            GtkWidget *column = adw_clamp_scrollable_new();
+            adw_clamp_scrollable_set_maximum_size(ADW_CLAMP_SCROLLABLE(column), 940);
+            adw_clamp_scrollable_set_child(ADW_CLAMP_SCROLLABLE(column), view);
+            gtk_widget_add_css_class(column, "view");
+            view = column;
+        }
         preview_replace(v, scroller(view));
         if (v->truncated) {
             GtkWidget *notice = gtk_label_new("Preview truncated — save a copy for the complete file");

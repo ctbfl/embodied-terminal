@@ -166,8 +166,7 @@ static void image_cache(void) {
     for (int i = 0; i < 17; i++) {
         g_string_append_printf(md, "![image](full.jpg?%d)\n\n", i);
         for (int j = 0; j < 50; j++)
-            g_string_append(md, "line\n");
-        g_string_append(md, "\n");
+            g_string_append(md, "line\n\n");
     }
     g_autoptr(GtkWidget) widget = g_object_ref_sink(document_view("markdown", md->str, path, NULL));
     GtkTextView *view = GTK_TEXT_VIEW(widget);
@@ -246,6 +245,30 @@ static void wide_table(void) {
     g_assert_nonnull(strstr(text, "12345"));
     g_assert_nonnull(strstr(text, "\nAfter the table"));
     g_assert_cmpint(pictures(buffer, NULL), ==, 1);
+    gtk_window_destroy(window);
+}
+
+static void markdown_layout(void) {
+    g_autoptr(GtkTextView) view =
+        render("markdown", "# Title\n\nSoft\nbreak  \nhard break\n\n> Quote\n\n---\n\n"
+                           "## Section\n\n- Item\n\n```c\nint a;\nint b;\n```\n");
+    GtkWindow *window = present(view);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkTextIter start, end, pos;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    g_autofree char *text = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
+    g_assert_cmpstr(text, ==, "Title\nSoft break\nhard break\nQuote\n\nSection\n• Item\nint a;\nint b;\n");
+    const char *words[] = {"Title", "Section", "Soft", "Quote", "int a", "int b"};
+    GdkRectangle bounds[G_N_ELEMENTS(words)];
+    for (guint i = 0; i < G_N_ELEMENTS(words); i++) {
+        g_assert_true(gtk_text_iter_forward_search(&start, words[i], 0, &pos, NULL, NULL));
+        gtk_text_view_get_iter_location(view, &pos, &bounds[i]);
+    }
+    g_assert_cmpint(bounds[0].height, >, bounds[1].height);
+    g_assert_cmpint(bounds[1].height, >, bounds[2].height);
+    g_assert_cmpint(bounds[3].x, >, bounds[2].x);
+    g_assert_cmpint(bounds[4].x, >, bounds[2].x);
+    g_assert_cmpint(bounds[5].x, ==, bounds[4].x);
     gtk_window_destroy(window);
 }
 
@@ -373,6 +396,7 @@ int main(void) {
     g_assert_null(link_at(buffer, "bad"));
     gtk_window_destroy(window);
     inline_images();
+    markdown_layout();
     wide_table();
     image_cache();
     decoder();
