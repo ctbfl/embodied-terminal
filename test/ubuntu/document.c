@@ -107,6 +107,54 @@ static void inline_images(void) {
     gtk_window_destroy(window);
 }
 
+static gboolean has_pixels(GdkPaintable *paintable) {
+    GtkSnapshot *snapshot = gtk_snapshot_new();
+    gdk_paintable_snapshot(paintable, snapshot, 16, 16);
+    g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(snapshot);
+    return node != NULL;
+}
+
+static void image_cache(void) {
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "full.jpg", NULL);
+    g_autoptr(GBytes) sample = sample_jpeg(1200, 900);
+    g_assert_true(
+        g_file_set_contents(path, g_bytes_get_data(sample, NULL), g_bytes_get_size(sample), NULL));
+    // Distinct URLs share a local fixture. The decoded total exceeds 16 MP.
+    g_autoptr(GString) md = g_string_new(NULL);
+    for (int i = 0; i < 17; i++) {
+        g_string_append_printf(md, "![image](full.jpg?%d)\n\n", i);
+        for (int j = 0; j < 50; j++)
+            g_string_append(md, "line\n");
+        g_string_append(md, "\n");
+    }
+    g_autoptr(GtkWidget) widget = g_object_ref_sink(document_view("markdown", md->str, path, NULL));
+    GtkTextView *view = GTK_TEXT_VIEW(widget);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkWindow *w = present(view);
+    wait_for_pictures(view, 1);
+    GtkTextIter iter;
+    gtk_text_buffer_get_start_iter(buffer, &iter);
+    GdkPaintable *first = gtk_text_iter_get_paintable(&iter);
+    g_assert_true(has_pixels(first));
+    int width = gdk_paintable_get_intrinsic_width(first);
+    for (int i = 1; i < 17; i++) {
+        g_assert_true(gtk_text_buffer_get_iter_at_line(buffer, &iter, i * 51));
+        gtk_text_view_scroll_to_iter(view, &iter, 0, TRUE, 0, 0);
+        wait_for_pictures(view, i + 1);
+    }
+    g_assert_false(has_pixels(first));
+    g_assert_cmpint(gdk_paintable_get_intrinsic_width(first), ==, width);
+    gtk_text_buffer_get_start_iter(buffer, &iter);
+    gtk_text_view_scroll_to_iter(view, &iter, 0, TRUE, 0, 0);
+    gint64 deadline = g_get_monotonic_time() + 8 * G_TIME_SPAN_SECOND;
+    while (!has_pixels(first)) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    gtk_window_destroy(w);
+}
+
 static void wide_table(void) {
     g_autoptr(GtkTextView) view =
         render("markdown", "|One|Two|Three|Four|\n|---|---|---|---|\n"
@@ -165,6 +213,7 @@ static void decoder(void) {
 
 int main(void) {
     adw_init();
+    g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
     gtk_source_language_manager_prepend_search_path(gtk_source_language_manager_get_default(),
                                                     "src/apprt/gtk/embodied");
     const char *literal = "你好\n\n$x$ **literal**\n";
@@ -217,6 +266,7 @@ int main(void) {
     gtk_window_destroy(window);
     inline_images();
     wide_table();
+    image_cache();
     decoder();
     const char *formulas[] = {"$$x^3$$", "$\\frac{1}{2}$", "\\[x+1\\]"};
     for (size_t i = 0; i < G_N_ELEMENTS(formulas); ++i) {
