@@ -8,7 +8,9 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+import threading
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import gi
@@ -115,6 +117,30 @@ def check_idle():
     ], stdout=subprocess.PIPE, text=True)
     assert result.returncode == 124 and "NameAcquired" in result.stdout, result
     assert "HostCommand" not in result.stdout, result.stdout
+
+
+@contextmanager
+def picture_server():
+    requests = []
+    picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+    class Fixture(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(picture)))
+            self.end_headers()
+            self.wfile.write(picture)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def exercise(out, fixture):
@@ -266,6 +292,28 @@ def exercise(out, fixture):
     xdo("windowfocus", "--sync", window)
     print("Verified Markdown rendering and text selection")
 
+    with picture_server() as (url, requests):
+        gallery = out / "pictures.md"
+        gallery.write_text(f"![one]({url}/top.png) ![two]({url}/top.png)\n\n"
+                           + "line\n\n" * 100 + f"![last]({url}/end.png)\n")
+        click(0)
+        copy(gallery.as_uri())
+        shown(gallery.name)
+        wait(lambda: requests, "automatic HTTP image")
+        button("Expand preview")
+        shown("Shrink preview")
+        reader = window_id(gallery.name)
+        xdo("windowfocus", "--sync", reader)
+        xdo("mousemove", "--window", reader, 140, 120, "click", 1)
+        assert requests == ["/top.png"], requests
+        xdo("key", "ctrl+End")
+        wait(lambda: "/end.png" in requests, "image near the end of the document")
+        assert requests == ["/top.png", "/end.png"], requests
+        xdo("key", "Escape")
+        wait(lambda: not find("Shrink preview"), "close picture gallery")
+        xdo("windowfocus", "--sync", window)
+    print("Verified automatic HTTP images, deduplication and deferred requests")
+
     click(0)
     xdo("key", "ctrl+F3")
     copy("$$x^2$$")
@@ -318,7 +366,9 @@ def exercise(out, fixture):
         remote = config.parent / "remote"
         remote.mkdir()
         (remote / "remote.txt").write_text("Text from the final host.\n")
-        shell(f"ssh -F {shlex.quote(str(config))} robot")
+        returned = out / "returned"
+        after_logout = f" && echo $$ > {shlex.quote(str(returned))}"
+        shell(f"ssh -F {shlex.quote(str(config))} robot" + after_logout)
         shown("robot")
         time.sleep(1)
         assert marker(f"cd {shlex.quote(str(remote))} && pwd") == str(remote)
@@ -361,15 +411,16 @@ def exercise(out, fixture):
         button("Close preview")
         click(0)
         shell("exit")
-        assert marker("echo $$") == local_pid
+        wait(lambda: returned.exists() and returned.read_text().strip() == local_pid, "original shell")
         wait(lambda: not find("robot"), "disconnect")
         print("Verified upload bytes, copied path, remote image preview and disconnect")
 
-        shell(f"/usr/bin/ssh -F {shlex.quote(str(config))} robot")
+        returned.unlink()
+        shell(f"/usr/bin/ssh -F {shlex.quote(str(config))} robot" + after_logout)
         shown("robot")
         check_idle()
         shell("exit")
-        assert marker("echo $$") == local_pid
+        wait(lambda: returned.exists() and returned.read_text().strip() == local_pid, "original shell")
         wait(lambda: not find("robot"), "direct SSH disconnect")
         check_idle()
         print("Verified direct SSH and idle local and remote panes without repeated host commands")

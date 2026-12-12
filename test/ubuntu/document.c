@@ -1,5 +1,8 @@
 // Run the actual asynchronous renderer, including GTK tag and texture insertion.
 #include <adwaita.h>
+#include "../../src/apprt/gtk/embodied/preview.h"
+#include <cairo-pdf.h>
+#include <turbojpeg.h>
 #include <gtksourceview/gtksource.h>
 #include <string.h>
 
@@ -29,6 +32,113 @@ static const char *link_at(GtkTextBuffer *buffer, const char *word) {
     return NULL;
 }
 
+static GtkWindow *present(GtkTextView *view) {
+    GtkWindow *w = GTK_WINDOW(gtk_window_new());
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(view));
+    gtk_window_set_child(w, scroll);
+    gtk_window_set_default_size(w, 640, 460);
+    gtk_window_present(w);
+    return w;
+}
+
+static int pictures(GtkTextBuffer *buffer, GdkPaintable **first) {
+    int count = 0;
+    GtkTextIter i;
+    gtk_text_buffer_get_start_iter(buffer, &i);
+    do {
+        GdkPaintable *p = gtk_text_iter_get_paintable(&i);
+        if (p) {
+            if (first) {
+                if (!count)
+                    *first = p;
+                else
+                    g_assert_true(*first == p);
+            }
+            count++;
+        }
+    } while (gtk_text_iter_forward_char(&i));
+    return count;
+}
+
+static void wait_for_pictures(GtkTextView *view, int expected) {
+    gint64 deadline = g_get_monotonic_time() + 8 * G_TIME_SPAN_SECOND;
+    while (pictures(gtk_text_view_get_buffer(view), NULL) < expected) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+}
+
+static GBytes *sample_jpeg(int width, int height) {
+    tjhandle codec = tjInitCompress();
+    g_autofree unsigned char *pixels = g_malloc0_n(width * height, 3);
+    unsigned char *data = NULL;
+    unsigned long n = 0;
+    g_assert_cmpint(tjCompress2(codec, pixels, width, 0, height, TJPF_RGB, &data, &n, TJSAMP_420, 85, 0),
+                    ==, 0);
+    tjDestroy(codec);
+    GBytes *bytes = g_bytes_new(data, n);
+    tjFree(data);
+    return bytes;
+}
+static void inline_images(void) {
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "sample picture.jpg", NULL);
+    g_autoptr(GBytes) fixture = sample_jpeg(60, 40);
+    g_assert_true(
+        g_file_set_contents(path, g_bytes_get_data(fixture, NULL), g_bytes_get_size(fixture), NULL));
+    g_autoptr(GString) md =
+        g_string_new("![a](sample%20picture.jpg) ![**b**](sample%20picture.jpg)\n\n");
+    for (int i = 0; i < 200; i++)
+        g_string_append(md, "more lines\n\n");
+    g_string_append(md, "$x^2$ and $x^2$\n");
+    g_autoptr(GtkWidget) widget = g_object_ref_sink(document_view("markdown", md->str, path, NULL));
+    GtkTextView *view = GTK_TEXT_VIEW(widget);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkWindow *window = present(view);
+    wait_for_pictures(view, 2);
+    GdkPaintable *one = NULL;
+    g_assert_cmpint(pictures(buffer, &one), ==, 2);
+    g_assert_cmpint(gdk_paintable_get_intrinsic_width(one), ==, 60);
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    gtk_text_view_scroll_to_iter(view, &end, 0.0, TRUE, 0, 1);
+    wait_for_pictures(view, 4);
+    gtk_window_destroy(window);
+}
+
+static void decoder(void) {
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "two.pdf", NULL);
+    cairo_surface_t *pdf = cairo_pdf_surface_create(path, 320, 240);
+    cairo_surface_show_page(pdf);
+    cairo_pdf_surface_set_size(pdf, 240, 320);
+    cairo_surface_show_page(pdf);
+    cairo_surface_finish(pdf);
+    g_assert_cmpint(cairo_surface_status(pdf), ==, CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(pdf);
+    g_autoptr(GCancellable) stop = g_cancellable_new();
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) data = read_file(path, NULL, MEDIA_LIMIT, FALSE, NULL, stop, &error);
+    g_assert_no_error(error);
+    Pdf doc = {0};
+    g_autoptr(GdkTexture) a = pdf_render(&doc, data, 1, 640, stop, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(doc.pages, ==, 2);
+    g_assert_cmpint(gdk_texture_get_width(a), ==, 640);
+    g_autoptr(GdkTexture) b = pdf_render(&doc, NULL, 2, 640, stop, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(gdk_texture_get_width(b), ==, 480);
+    pdf_close(&doc, stop);
+
+    g_autoptr(GBytes) bytes = sample_jpeg(3200, 2400);
+    Image img = {0};
+    g_assert_true(image_decode(&img, bytes, 800, 600, stop, &error));
+    g_assert_no_error(error);
+    g_assert_cmpint(img.width, ==, 3200);
+    g_assert_cmpint(gdk_texture_get_width(img.texture), ==, 800);
+    image_clear(&img);
+}
+
 int main(void) {
     adw_init();
     gtk_source_language_manager_prepend_search_path(gtk_source_language_manager_get_default(),
@@ -56,11 +166,15 @@ int main(void) {
         g_autoptr(GSList) tags = gtk_text_iter_get_tags(&start);
         g_assert_nonnull(tags);
     }
-    g_autoptr(GtkTextView) view = render("markdown",
-        "# 标题 🙂\n\nA **bold** [link](https://example.org) [bad](javascript:alert)\n\n"
-        "|Name|Count|\n|:---|---:|\n|中文|2|\n||3|\n\n"
-        "```c\nint x = 42;\n```\n\n$5 and $10\n\n$x^2$ and `$y$`\n\n\\[x^2\\] and `\\[x\\]`\n");
+    g_autoptr(GtkTextView) view =
+        render("markdown",
+               "# 标题 🙂\n\nA **bold** [link](https://example.org) [bad](javascript:alert)\n\n"
+               "|Name|Count|\n|:---|---:|\n|中文|2|\n||3|\n\n"
+               "```c\nint x = 42;\n```\n\n$5 and $10\n\n$x^2$ and `$y$`\n\n\\[x^2\\] and `\\[x\\]`\n");
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    g_assert_cmpint(pictures(buffer, NULL), ==, 0);
+    GtkWindow *window = present(view);
+    wait_for_pictures(view, 2);
     GtkTextIter a, b;
     gtk_text_buffer_get_bounds(buffer, &a, &b);
     g_autofree char *s = gtk_text_buffer_get_slice(buffer, &a, &b, TRUE);
@@ -76,6 +190,9 @@ int main(void) {
     g_assert_nonnull(strstr(s, "\xef\xbf\xbc and \\[x\\]"));
     g_assert_cmpstr(link_at(buffer, "link"), ==, "https://example.org");
     g_assert_null(link_at(buffer, "bad"));
+    gtk_window_destroy(window);
+    inline_images();
+    decoder();
     const char *formulas[] = {"$$x^3$$", "$\\frac{1}{2}$", "\\[x+1\\]"};
     for (size_t i = 0; i < G_N_ELEMENTS(formulas); ++i) {
         g_autoptr(GtkTextView) math = render("formula", formulas[i]);
@@ -85,8 +202,8 @@ int main(void) {
         g_assert_cmpint(gdk_paintable_get_intrinsic_width(image), >, 4);
     }
     for (int i = 0; i < 25; ++i) {
-        g_autoptr(GtkTextView) closing = g_object_ref_sink(
-            g_object_new(embodied_document_get_type(), "markdown", "$x_2$", NULL));
+        g_autoptr(GtkTextView) closing =
+            g_object_ref_sink(g_object_new(embodied_document_get_type(), "markdown", "$x_2$", NULL));
     }
     g_autoptr(GtkTextView) last = render("markdown", "done");
     return 0;

@@ -11,6 +11,10 @@
 typedef struct {
     GtkTextView parent;
     GCancellable *cancel;
+    GTask *document;
+    guint idle;
+    char *directory;
+    Session *session;
 } EmbodiedDocument;
 typedef GtkTextViewClass EmbodiedDocumentClass;
 G_DEFINE_FINAL_TYPE(EmbodiedDocument, embodied_document, GTK_TYPE_TEXT_VIEW)
@@ -18,7 +22,18 @@ G_DEFINE_FINAL_TYPE(EmbodiedDocument, embodied_document, GTK_TYPE_TEXT_VIEW)
 enum { PROP_MARKDOWN = 1, PROP_FORMULA, PROP_TEXT };
 
 typedef enum {
-    BOLD, ITALIC, STRIKE, MONO, QUOTE, HEADING, LINK, TABLE, CODE_BLOCK, MATH, N_STYLES
+    BOLD,
+    ITALIC,
+    STRIKE,
+    MONO,
+    QUOTE,
+    HEADING,
+    LINK,
+    TABLE,
+    CODE_BLOCK,
+    MATH,
+    PICTURE,
+    N_STYLES
 } Style;
 
 typedef struct {
@@ -27,6 +42,8 @@ typedef struct {
     char *detail;
     GdkTexture *image;
     PangoTabArray *tabs;
+    GtkTextMark *mark;
+    gboolean done, ready;
 } Range;
 
 typedef struct {
@@ -43,15 +60,28 @@ typedef struct {
     int widths[128];
     MD_ALIGN align[128];
     int cell_start, columns;
-    guint pixels, formulas;
+    guint pixels, formulas, in_image;
+    guint pending, image_pixels, highlights;
+    GPtrArray *deferred;
+    GHashTable *languages, *resources;
+    char *directory;
+    Session *session;
 } Document;
 
 static void free_document(gpointer data) {
     Document *doc = data;
     g_weak_ref_clear(&doc->view);
     g_free(doc->input);
-    g_string_free(doc->text, TRUE);
-    g_string_free(doc->math, TRUE);
+    if (doc->text) g_string_free(doc->text, TRUE);
+    if (doc->math) g_string_free(doc->math, TRUE);
+    g_clear_pointer(&doc->deferred, g_ptr_array_unref);
+    g_clear_pointer(&doc->languages, g_hash_table_unref);
+    g_clear_pointer(&doc->resources, g_hash_table_unref);
+    g_free(doc->directory);
+    if (doc->session) {
+        session_clear(doc->session);
+        g_free(doc->session);
+    }
     for (guint i = 0; i < doc->ranges->len; i++) {
         Range *r = &g_array_index(doc->ranges, Range, i);
         g_free(r->detail);
@@ -74,8 +104,7 @@ static void newline(Document *d) {
 static int begin(Document *d, Style style, const MD_ATTRIBUTE *detail) {
     if (d->depth == G_N_ELEMENTS(d->stack) || d->ranges->len >= 32768) return 1;
     Range r = {.style = style, .start = d->chars};
-    if (detail && detail->size && detail->size <= 4096)
-        r.detail = g_strndup(detail->text, detail->size);
+    if (detail && detail->size && detail->size <= 4096) r.detail = g_strndup(detail->text, detail->size);
     d->stack[d->depth++] = d->ranges->len;
     g_array_append_val(d->ranges, r);
     return 0;
@@ -91,10 +120,11 @@ static Range *end(Document *d) {
 // off the UI thread and limit the total pixel storage across a document.
 static GdkTexture *typeset(Document *d, const char *tex) {
     static GMutex lock;
-    if (d->formulas++ >= 128 || strlen(tex) > 32768 || !d->pixels) return NULL;
     g_mutex_lock(&lock);
     GdkTexture *texture = NULL;
-    if (g_cancellable_is_cancelled(d->cancel)) goto out;
+    if (g_cancellable_is_cancelled(d->cancel) || d->formulas++ >= 128 || strlen(tex) > 32768 ||
+        !d->pixels)
+        goto out;
     LsmMathmlDocument *doc = lsm_mathml_document_new_from_itex(tex, -1, NULL);
     if (!doc) goto out;
     LsmDomView *view = lsm_dom_document_create_view(LSM_DOM_DOCUMENT(doc));
@@ -135,10 +165,17 @@ out:
 
 static int equation(Document *d, const char *tex) {
     if (begin(d, MATH, NULL)) return 1;
-    Range *range = end(d);
-    range->image = typeset(d, tex);
-    if (range->image) append(d, "\xef\xbf\xbc", 3);
-    else append(d, tex, -1);
+    if (d->formula) {
+        Range *range = end(d);
+        range->image = typeset(d, tex);
+        if (range->image)
+            append(d, "\xef\xbf\xbc", 3);
+        else
+            append(d, tex, -1);
+    } else {
+        append(d, tex, -1);
+        end(d)->detail = g_strdup(tex);
+    }
     return 0;
 }
 
@@ -147,9 +184,12 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
     d->bracket = NULL;
     if (g_cancellable_is_cancelled(d->cancel)) return 1;
     switch (type) {
-    case MD_BLOCK_H: return begin(d, HEADING, NULL);
-    case MD_BLOCK_QUOTE: return begin(d, QUOTE, NULL);
-    case MD_BLOCK_CODE: return begin(d, CODE_BLOCK, &((MD_BLOCK_CODE_DETAIL *)detail)->lang);
+    case MD_BLOCK_H:
+        return begin(d, HEADING, NULL);
+    case MD_BLOCK_QUOTE:
+        return begin(d, QUOTE, NULL);
+    case MD_BLOCK_CODE:
+        return begin(d, CODE_BLOCK, &((MD_BLOCK_CODE_DETAIL *)detail)->lang);
     case MD_BLOCK_OL:
     case MD_BLOCK_UL:
         if (d->list_depth == G_N_ELEMENTS(d->lists)) return 1;
@@ -157,20 +197,27 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
         break;
     case MD_BLOCK_LI: {
         newline(d);
-        for (int i = 1; i < d->list_depth; ++i) append(d, "  ", 2);
+        for (int i = 1; i < d->list_depth; ++i)
+            append(d, "  ", 2);
         guint *n = &d->lists[d->list_depth - 1];
         char prefix[24];
-        if (*n) append(d, prefix, g_snprintf(prefix, sizeof prefix, "%u. ", (*n)++));
-        else append(d, "• ", -1);
+        if (*n)
+            append(d, prefix, g_snprintf(prefix, sizeof prefix, "%u. ", (*n)++));
+        else
+            append(d, "• ", -1);
         break;
     }
-    case MD_BLOCK_HR: append(d, "────────────\n", -1); break;
+    case MD_BLOCK_HR:
+        append(d, "────────────\n", -1);
+        break;
     case MD_BLOCK_TABLE:
         d->columns = ((MD_BLOCK_TABLE_DETAIL *)detail)->col_count;
         if (d->columns <= 0 || d->columns > (int)G_N_ELEMENTS(d->widths)) return 1;
         memset(d->widths, 0, sizeof d->widths);
         return begin(d, TABLE, NULL);
-    case MD_BLOCK_TR: d->column = 0; break;
+    case MD_BLOCK_TR:
+        d->column = 0;
+        break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
         if (d->column >= (guint)d->columns) return 1;
@@ -179,7 +226,8 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
         d->cell_start = d->text->len;
         if (type == MD_BLOCK_TH) return begin(d, BOLD, NULL);
         break;
-    default: break;
+    default:
+        break;
     }
     return 0;
 }
@@ -187,10 +235,23 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
 static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
     Document *d = data;
     switch (type) {
-    case MD_BLOCK_OL: case MD_BLOCK_UL: d->list_depth--; break;
-    case MD_BLOCK_QUOTE: case MD_BLOCK_H: case MD_BLOCK_CODE: end(d); newline(d); break;
-    case MD_BLOCK_LI: case MD_BLOCK_P: case MD_BLOCK_TR: newline(d); break;
-    case MD_BLOCK_TH: case MD_BLOCK_TD: {
+    case MD_BLOCK_OL:
+    case MD_BLOCK_UL:
+        d->list_depth--;
+        break;
+    case MD_BLOCK_QUOTE:
+    case MD_BLOCK_H:
+    case MD_BLOCK_CODE:
+        end(d);
+        newline(d);
+        break;
+    case MD_BLOCK_LI:
+    case MD_BLOCK_P:
+    case MD_BLOCK_TR:
+        newline(d);
+        break;
+    case MD_BLOCK_TH:
+    case MD_BLOCK_TD: {
         if (type == MD_BLOCK_TH) end(d);
         int width = 0;
         for (const char *p = d->text->str + d->cell_start; *p; p = g_utf8_next_char(p))
@@ -207,14 +268,21 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
             int width = CLAMP(d->widths[i] * 11, 44, 4096);
             PangoTabAlign align = PANGO_TAB_LEFT;
             int pos = x;
-            if (d->align[i] == MD_ALIGN_CENTER) { align = PANGO_TAB_CENTER; pos += width / 2; }
-            if (d->align[i] == MD_ALIGN_RIGHT) { align = PANGO_TAB_RIGHT; pos += width; }
+            if (d->align[i] == MD_ALIGN_CENTER) {
+                align = PANGO_TAB_CENTER;
+                pos += width / 2;
+            }
+            if (d->align[i] == MD_ALIGN_RIGHT) {
+                align = PANGO_TAB_RIGHT;
+                pos += width;
+            }
             pango_tab_array_set_tab(table->tabs, i, align, pos);
             x += width + 22;
         }
         break;
     }
-    default: break;
+    default:
+        break;
     }
     return 0;
 }
@@ -222,16 +290,30 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *data) {
 static int enter_span(MD_SPANTYPE type, void *detail, void *data) {
     Document *d = data;
     d->bracket = NULL;
+    if (d->in_image) {
+        if (type == MD_SPAN_IMG) d->in_image++;
+        return 0;
+    }
     switch (type) {
-    case MD_SPAN_EM: return begin(d, ITALIC, NULL);
-    case MD_SPAN_STRONG: return begin(d, BOLD, NULL);
-    case MD_SPAN_DEL: return begin(d, STRIKE, NULL);
-    case MD_SPAN_CODE: return begin(d, MONO, NULL);
-    case MD_SPAN_A: return begin(d, LINK, &((MD_SPAN_A_DETAIL *)detail)->href);
-    case MD_SPAN_LATEXMATH: case MD_SPAN_LATEXMATH_DISPLAY:
+    case MD_SPAN_IMG:
+        d->in_image++;
+        return begin(d, PICTURE, &((MD_SPAN_IMG_DETAIL *)detail)->src);
+    case MD_SPAN_EM:
+        return begin(d, ITALIC, NULL);
+    case MD_SPAN_STRONG:
+        return begin(d, BOLD, NULL);
+    case MD_SPAN_DEL:
+        return begin(d, STRIKE, NULL);
+    case MD_SPAN_CODE:
+        return begin(d, MONO, NULL);
+    case MD_SPAN_A:
+        return begin(d, LINK, &((MD_SPAN_A_DETAIL *)detail)->href);
+    case MD_SPAN_LATEXMATH:
+    case MD_SPAN_LATEXMATH_DISPLAY:
         g_string_assign(d->math, type == MD_SPAN_LATEXMATH ? "$" : "$$");
         break;
-    default: break;
+    default:
+        break;
     }
     return 0;
 }
@@ -239,20 +321,36 @@ static int enter_span(MD_SPANTYPE type, void *detail, void *data) {
 static int leave_span(MD_SPANTYPE type, void *detail, void *data) {
     Document *d = data;
     d->bracket = NULL;
+    if (d->in_image) {
+        if (type == MD_SPAN_IMG && --d->in_image == 0) {
+            if (g_array_index(d->ranges, Range, d->stack[d->depth - 1]).start == d->chars)
+                append(d, "▧", -1);
+            end(d);
+        }
+        return 0;
+    }
     switch (type) {
-    case MD_SPAN_EM: case MD_SPAN_STRONG: case MD_SPAN_DEL: case MD_SPAN_CODE: case MD_SPAN_A:
+    case MD_SPAN_EM:
+    case MD_SPAN_STRONG:
+    case MD_SPAN_DEL:
+    case MD_SPAN_CODE:
+    case MD_SPAN_A:
         end(d);
         break;
-    case MD_SPAN_LATEXMATH: case MD_SPAN_LATEXMATH_DISPLAY: {
+    case MD_SPAN_LATEXMATH:
+    case MD_SPAN_LATEXMATH_DISPLAY: {
         gboolean display = type == MD_SPAN_LATEXMATH_DISPLAY;
         gboolean currency = !display && (g_ascii_isspace(d->math->str[1]) ||
-            g_ascii_isspace(d->math->str[d->math->len - 1]));
+                                         g_ascii_isspace(d->math->str[d->math->len - 1]));
         g_string_append(d->math, display ? "$$" : "$");
-        if (currency) append(d, d->math->str, d->math->len);
-        else return equation(d, d->math->str);
+        if (currency)
+            append(d, d->math->str, d->math->len);
+        else
+            return equation(d, d->math->str);
         break;
     }
-    default: break;
+    default:
+        break;
     }
     return 0;
 }
@@ -260,10 +358,14 @@ static int leave_span(MD_SPANTYPE type, void *detail, void *data) {
 static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
     Document *d = data;
     if (g_cancellable_is_cancelled(d->cancel)) return 1;
+    if (d->in_image) {
+        append(d, s, size);
+        return 0;
+    }
     // MD4C reports escaped punctuation as a separate character from the
     // input. Recognize \[...\] in ordinary text only, never inside code.
-    if (type == MD_TEXT_NORMAL && size == 1 && (*s == '[' || *s == ']') &&
-        s != d->input && s[-1] == '\\') {
+    if (type == MD_TEXT_NORMAL && size == 1 && (*s == '[' || *s == ']') && s != d->input &&
+        s[-1] == '\\') {
         if (*s == '[') {
             d->bracket = s - 1;
             d->bracket_bytes = d->text->len;
@@ -277,9 +379,16 @@ static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
         }
     }
     switch (type) {
-    case MD_TEXT_BR: case MD_TEXT_SOFTBR: append(d, "\n", 1); break;
-    case MD_TEXT_LATEXMATH: g_string_append_len(d->math, s, size); break;
-    default: append(d, s, size); break;
+    case MD_TEXT_BR:
+    case MD_TEXT_SOFTBR:
+        append(d, "\n", 1);
+        break;
+    case MD_TEXT_LATEXMATH:
+        g_string_append_len(d->math, s, size);
+        break;
+    default:
+        append(d, s, size);
+        break;
     }
     return 0;
 }
@@ -288,17 +397,24 @@ static void parse(GTask *task, gpointer source, gpointer data, GCancellable *can
     Document *d = data;
     const MD_PARSER parser = {
         .flags = MD_FLAG_NOHTML | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_LATEXMATHSPANS,
-        .enter_block = enter_block, .leave_block = leave_block,
-        .enter_span = enter_span, .leave_span = leave_span, .text = text,
+        .enter_block = enter_block,
+        .leave_block = leave_block,
+        .enter_span = enter_span,
+        .leave_span = leave_span,
+        .text = text,
     };
     int rc = d->formula ? equation(d, d->input) : md_parse(d->input, strlen(d->input), &parser, d);
+    g_clear_pointer(&d->input, g_free);
+    g_string_free(d->math, TRUE);
+    d->math = NULL;
     if (g_task_return_error_if_cancelled(task)) return;
-    if (rc) g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Markdown exceeds preview limits");
-    else g_task_return_boolean(task, TRUE);
+    if (rc)
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Markdown exceeds preview limits");
+    else
+        g_task_return_boolean(task, TRUE);
 }
 
-// Only expose explicit HTTP(S) links. Raw HTML, images and other URI
-// schemes never trigger a fetch or a desktop action.
+// Only explicit HTTP(S) links in expanded previews invoke a desktop action.
 static void open_link(GtkGestureClick *gesture, int n, double x, double y, GtkTextView *view) {
     if (n != 1 || gtk_text_buffer_get_has_selection(gtk_text_view_get_buffer(view))) return;
     GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(view));
@@ -315,6 +431,193 @@ static void open_link(GtkGestureClick *gesture, int n, double x, double y, GtkTe
         gtk_uri_launcher_launch(launcher, GTK_WINDOW(root), NULL, NULL, NULL);
         break;
     }
+}
+
+// Marks keep offsets valid as images replace their alternative text. The
+// original source remains visible until decoding or typesetting succeeds.
+static void highlight(Document *d, GtkTextBuffer *buffer, Range *r, GtkTextIter a, GtkTextIter b) {
+    GtkSourceLanguageManager *manager = gtk_source_language_manager_get_default();
+    const char *name = r->detail;
+    if (g_str_equal(name, "python"))
+        name = "python3";
+    else if (g_str_equal(name, "bash"))
+        name = "sh";
+    else if (g_str_equal(name, "javascript"))
+        name = "js";
+    GtkSourceLanguage *lang = gtk_source_language_manager_get_language(manager, name);
+    if (!lang) return;
+    g_autofree char *code = gtk_text_buffer_get_text(buffer, &a, &b, TRUE);
+    gsize size = strlen(code);
+    if (size > 32768 || d->highlights + size > 256 * 1024) return;
+    d->highlights += size;
+    if (!d->languages) {
+        d->languages = g_hash_table_new_full(NULL, NULL, NULL, g_object_unref);
+    }
+    GtkSourceBuffer *syntax = g_hash_table_lookup(d->languages, lang);
+    if (!syntax) {
+        syntax = gtk_source_buffer_new(gtk_text_buffer_get_tag_table(buffer));
+        g_hash_table_insert(d->languages, lang, syntax);
+        gtk_text_buffer_set_enable_undo(GTK_TEXT_BUFFER(syntax), FALSE);
+        gtk_source_buffer_set_language(syntax, lang);
+        gtk_source_buffer_set_style_scheme(syntax, gtk_source_style_scheme_manager_get_scheme(
+                                                       gtk_source_style_scheme_manager_get_default(),
+                                                       d->dark ? "Adwaita-dark" : "Adwaita"));
+    }
+    gtk_text_buffer_set_text(GTK_TEXT_BUFFER(syntax), code, size);
+    GtkTextIter start, finish;
+    gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(syntax), &start, &finish);
+    gtk_source_buffer_ensure_highlight(syntax, &start, &finish);
+
+    // Transfer styles without changing the selection or the underlying text.
+    int base = gtk_text_iter_get_offset(&a);
+    while (!gtk_text_iter_is_end(&start)) {
+        GtkTextIter next = start;
+        gtk_text_iter_forward_to_tag_toggle(&next, NULL);
+        g_autoptr(GSList) tags = gtk_text_iter_get_tags(&start);
+        if (tags) {
+            gtk_text_buffer_get_iter_at_offset(buffer, &a, base + gtk_text_iter_get_offset(&start));
+            gtk_text_buffer_get_iter_at_offset(buffer, &b, base + gtk_text_iter_get_offset(&next));
+            for (GSList *t = tags; t; t = t->next)
+                gtk_text_buffer_apply_tag(buffer, t->data, &a, &b);
+        }
+        start = next;
+    }
+}
+
+static void schedule(EmbodiedDocument *self);
+
+static void decode(GTask *task, gpointer source, gpointer data, GCancellable *cancel) {
+    Document *d = g_task_get_task_data(G_TASK(source));
+    Range *r = data;
+    g_autoptr(GError) error = NULL;
+    GdkTexture *texture =
+        r->style == MATH ? typeset(d, r->detail)
+                         : picture_load(r->detail, d->directory, d->session, 1200, 900, cancel, &error);
+    if (error)
+        g_task_return_error(task, g_steal_pointer(&error));
+    else
+        g_task_return_pointer(task, texture, g_object_unref);
+}
+
+static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
+    Document *d = g_task_get_task_data(G_TASK(source));
+    g_autoptr(GtkTextView) view = g_weak_ref_get(&d->view);
+    if (!view || g_cancellable_is_cancelled(d->cancel)) return;
+    Range *r = data;
+    d->pending--;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkTexture) texture = g_task_propagate_pointer(G_TASK(result), &error);
+    if (texture) {
+        guint pixels = gdk_texture_get_width(texture) * gdk_texture_get_height(texture);
+        if (r->style == MATH || pixels <= PIXEL_LIMIT - d->image_pixels) {
+            if (r->style == PICTURE) d->image_pixels += pixels;
+            r->image = g_steal_pointer(&texture);
+        }
+    }
+    if (error) g_debug("Markdown image: %s", error->message);
+    r->ready = TRUE;
+    schedule((EmbodiedDocument *)view);
+}
+
+static GdkPaintable *fit(GdkTexture *texture, int width) {
+    int w = gdk_texture_get_width(texture), h = gdk_texture_get_height(texture);
+    if (w <= width) return GDK_PAINTABLE(g_object_ref(texture));
+    float height = (float)h * width / w;
+    GtkSnapshot *s = gtk_snapshot_new();
+    gtk_snapshot_append_texture(s, texture, &GRAPHENE_RECT_INIT(0, 0, width, height));
+    return gtk_snapshot_free_to_paintable(s, &GRAPHENE_SIZE_INIT(width, height));
+}
+
+static gboolean visible_work(gpointer data) {
+    EmbodiedDocument *self = data;
+    self->idle = 0;
+    if (!gtk_widget_get_mapped(GTK_WIDGET(self))) return G_SOURCE_REMOVE;
+    Document *d = g_task_get_task_data(self->document);
+    GtkTextView *view = GTK_TEXT_VIEW(self);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GdkRectangle rect;
+    gtk_text_view_get_visible_rect(view, &rect);
+    if (rect.width < 48 || rect.height < 2) return G_SOURCE_REMOVE;
+    GtkTextIter top, bottom;
+    gtk_text_view_get_line_at_y(view, &top, MAX(0, rect.y - 128), NULL);
+    gtk_text_view_get_line_at_y(view, &bottom, rect.y + rect.height + 128, NULL);
+    gtk_text_iter_forward_line(&bottom);
+    // Deferred ranges never overlap and are ordered by their start marks.
+    guint lo = 0, hi = d->deferred->len;
+    while (lo < hi) {
+        guint mid = lo + (hi - lo) / 2;
+        Range *r = g_ptr_array_index(d->deferred, mid);
+        GtkTextIter start;
+        gtk_text_buffer_get_iter_at_mark(buffer, &start, r->mark);
+        if (gtk_text_iter_compare(&start, &top) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    gboolean highlighted = FALSE;
+    for (guint i = lo ? lo - 1 : 0; i < d->deferred->len; i++) {
+        Range *r = g_ptr_array_index(d->deferred, i);
+        GtkTextIter a, b;
+        gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
+        if (gtk_text_iter_compare(&a, &bottom) > 0) break;
+        if (r->done) continue;
+        b = a;
+        gtk_text_iter_forward_chars(&b, r->end - r->start);
+        if (gtk_text_iter_compare(&b, &top) < 0) continue;
+        if (r->style == CODE_BLOCK) {
+            if (highlighted) {
+                schedule(self);
+                break;
+            }
+            highlight(d, buffer, r, a, b);
+            r->done = highlighted = TRUE;
+            continue;
+        }
+        if (!d->resources) d->resources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_autofree char *key = g_strconcat(r->style == MATH ? "m" : "p", r->detail, NULL);
+        Range *cached = g_hash_table_lookup(d->resources, key);
+        if (!cached) {
+            if (d->pending >= 3) continue;
+            if (r->style == PICTURE && d->image_pixels >= PIXEL_LIMIT) {
+                r->done = TRUE;
+                continue;
+            }
+            g_hash_table_insert(d->resources, g_steal_pointer(&key), r);
+            g_autoptr(GTask) task = g_task_new(self->document, d->cancel, decoded, r);
+            g_task_set_task_data(task, r, NULL);
+            ++d->pending;
+            g_task_run_in_thread(task, decode);
+        } else if (cached->ready) {
+            r->done = TRUE;
+            if (cached->image) {
+                g_autoptr(GdkPaintable) paint = fit(cached->image, rect.width - 32);
+                gtk_text_buffer_delete(buffer, &a, &b);
+                gtk_text_buffer_insert_paintable(buffer, &a, paint);
+                // Insertion invalidates all iters and may change the visible region.
+                schedule(self);
+                break;
+            }
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule(EmbodiedDocument *self) {
+    if (self->document && !self->idle && gtk_widget_get_mapped(GTK_WIDGET(self)))
+        self->idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, visible_work, self, NULL);
+}
+
+static void mapped(GtkWidget *widget) {
+    GTK_WIDGET_CLASS(embodied_document_parent_class)->map(widget);
+    EmbodiedDocument *self = (EmbodiedDocument *)widget;
+    GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(widget));
+    if (adjustment) {
+        g_signal_handlers_disconnect_by_func(adjustment, schedule, self);
+        g_signal_connect_object(adjustment, "value-changed", G_CALLBACK(schedule), self,
+                                G_CONNECT_SWAPPED);
+        g_signal_connect_object(adjustment, "changed", G_CALLBACK(schedule), self, G_CONNECT_SWAPPED);
+    }
+    schedule(self);
 }
 
 static void display(GObject *source, GAsyncResult *result, gpointer data) {
@@ -334,14 +637,13 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         [ITALIC] = gtk_text_buffer_create_tag(buffer, NULL, "style", PANGO_STYLE_ITALIC, NULL),
         [STRIKE] = gtk_text_buffer_create_tag(buffer, NULL, "strikethrough", TRUE, NULL),
         [MONO] = gtk_text_buffer_create_tag(buffer, NULL, "family", "monospace", NULL),
-        [QUOTE] = gtk_text_buffer_create_tag(buffer, NULL, "left-margin", 28, "style", PANGO_STYLE_ITALIC, NULL),
+        [QUOTE] = gtk_text_buffer_create_tag(buffer, NULL, "left-margin", 28, "style",
+                                             PANGO_STYLE_ITALIC, NULL),
         [HEADING] = gtk_text_buffer_create_tag(buffer, NULL, "scale", 1.35, "weight", PANGO_WEIGHT_BOLD,
                                                "pixels-above-lines", 8, "pixels-below-lines", 6, NULL),
     };
-    guint blocks = 32, budget = 128 * 1024;
-    // SourceView removes its tags from the shared table when its buffer
-    // is destroyed. Keep one highlighter per language until the view closes.
-    GHashTable *languages = NULL;
+    g_string_free(d->text, TRUE);
+    d->text = NULL;
     for (guint i = 0; i < d->ranges->len; ++i) {
         Range *r = &g_array_index(d->ranges, Range, i);
         GtkTextIter a, b;
@@ -350,6 +652,17 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         GtkTextTag *tag = tags[r->style];
         switch (r->style) {
         case MATH:
+        case PICTURE:
+        case CODE_BLOCK:
+            if (r->detail && (r->style != CODE_BLOCK || r->end - r->start <= 32768)) {
+                if (!d->deferred) d->deferred = g_ptr_array_new();
+                r->mark = gtk_text_buffer_create_mark(buffer, NULL, &a, FALSE);
+                g_ptr_array_add(d->deferred, r);
+            }
+            if (r->style == CODE_BLOCK) {
+                tag = tags[MONO];
+                break;
+            }
             if (r->image) {
                 gtk_text_iter_forward_char(&b);
                 gtk_text_buffer_delete(buffer, &a, &b);
@@ -357,63 +670,31 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
             }
             continue;
         case LINK:
-            if (!r->detail || !(g_str_has_prefix(r->detail, "https://") || g_str_has_prefix(r->detail, "http://"))
-                || !g_uri_is_valid(r->detail, G_URI_FLAGS_NONE, NULL)) continue;
+            if (!r->detail ||
+                !(g_str_has_prefix(r->detail, "https://") || g_str_has_prefix(r->detail, "http://")) ||
+                !g_uri_is_valid(r->detail, G_URI_FLAGS_NONE, NULL))
+                continue;
             tag = gtk_text_buffer_create_tag(buffer, NULL, "underline", PANGO_UNDERLINE_SINGLE,
-                                              "foreground", d->dark ? "#8ac4ff" : "#175398", NULL);
+                                             "foreground", d->dark ? "#8ac4ff" : "#175398", NULL);
             g_object_set_data_full(G_OBJECT(tag), "href", g_strdup(r->detail), g_free);
             break;
         case TABLE:
             tag = gtk_text_buffer_create_tag(buffer, NULL, "tabs", r->tabs, "family", "monospace",
-                                              "wrap-mode", GTK_WRAP_NONE, NULL);
+                                             "wrap-mode", GTK_WRAP_NONE, NULL);
             break;
-        case CODE_BLOCK: {
-            tag = tags[MONO];
-            if (!blocks || !budget || !r->detail || r->end - r->start > 32768) break;
-            GtkSourceLanguageManager *manager = gtk_source_language_manager_get_default();
-            const char *name = r->detail;
-            if (g_str_equal(name, "python")) name = "python3";
-            else if (g_str_equal(name, "bash")) name = "sh";
-            else if (g_str_equal(name, "javascript")) name = "js";
-            GtkSourceLanguage *lang = gtk_source_language_manager_get_language(manager, name);
-            if (!lang) break;
-            g_autofree char *code = gtk_text_buffer_get_text(buffer, &a, &b, TRUE);
-            gsize size = strlen(code);
-            if (size > 32768 || size > budget) break;
-            blocks--;
-            budget -= size;
-            // Copy the syntax tags and the text in a single operation so
-            // the whole document stays selectable, including fenced code.
-            if (!languages) {
-                languages = g_hash_table_new_full(NULL, NULL, NULL, g_object_unref);
-                g_object_set_data_full(G_OBJECT(view), "syntax", languages, (GDestroyNotify)g_hash_table_unref);
-            }
-            GtkSourceBuffer *syntax = g_hash_table_lookup(languages, lang);
-            if (!syntax) {
-                syntax = gtk_source_buffer_new(gtk_text_buffer_get_tag_table(buffer));
-                g_hash_table_insert(languages, lang, syntax);
-                gtk_text_buffer_set_enable_undo(GTK_TEXT_BUFFER(syntax), FALSE);
-                gtk_source_buffer_set_language(syntax, lang);
-                gtk_source_buffer_set_style_scheme(syntax, gtk_source_style_scheme_manager_get_scheme(
-                    gtk_source_style_scheme_manager_get_default(), d->dark ? "Adwaita-dark" : "Adwaita"));
-            }
-            gtk_text_buffer_set_text(GTK_TEXT_BUFFER(syntax), code, size);
-            GtkTextIter start, finish;
-            gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(syntax), &start, &finish);
-            gtk_source_buffer_ensure_highlight(syntax, &start, &finish);
-            gtk_text_buffer_delete(buffer, &a, &b);
-            gtk_text_buffer_insert_range(buffer, &a, &start, &finish);
-            b = a;
-            gtk_text_buffer_get_iter_at_offset(buffer, &a, r->start);
+        default:
             break;
-        }
-        default: break;
         }
         if (tag) gtk_text_buffer_apply_tag(buffer, tag, &a, &b);
     }
     GtkTextIter first;
     gtk_text_buffer_get_start_iter(buffer, &first);
     gtk_text_buffer_place_cursor(buffer, &first);
+    if (d->deferred) {
+        EmbodiedDocument *self = (EmbodiedDocument *)view;
+        self->document = g_object_ref(task);
+        schedule(self);
+    }
 }
 
 static void set_source(GObject *object, guint id, const GValue *value, GParamSpec *spec) {
@@ -421,6 +702,8 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     const char *input = g_value_get_string(value);
     if (!input) return;
     if (self->cancel) g_cancellable_cancel(self->cancel);
+    g_clear_handle_id(&self->idle, g_source_remove);
+    g_clear_object(&self->document);
     g_clear_object(&self->cancel);
     // Plain text needs neither a syntax engine nor a document worker.
     if (id == PROP_TEXT) {
@@ -437,6 +720,8 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     Document *d = g_new0(Document, 1);
     g_weak_ref_init(&d->view, self);
     d->cancel = self->cancel;
+    d->session = g_steal_pointer(&self->session);
+    d->directory = g_steal_pointer(&self->directory);
     d->input = g_strdup(input);
     d->dark = adw_style_manager_get_dark(adw_style_manager_get_default());
     d->formula = id == PROP_FORMULA;
@@ -456,17 +741,23 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
 static void dispose(GObject *object) {
     EmbodiedDocument *self = (EmbodiedDocument *)object;
     if (self->cancel) g_cancellable_cancel(self->cancel);
+    g_clear_handle_id(&self->idle, g_source_remove);
+    g_clear_object(&self->document);
     g_clear_object(&self->cancel);
     G_OBJECT_CLASS(embodied_document_parent_class)->dispose(object);
 }
 
 static void embodied_document_class_init(EmbodiedDocumentClass *klass) {
     GObjectClass *object = G_OBJECT_CLASS(klass);
+    GTK_WIDGET_CLASS(klass)->map = mapped;
     object->set_property = set_source;
     object->dispose = dispose;
-    g_object_class_install_property(object, PROP_MARKDOWN, g_param_spec_string("markdown", NULL, NULL, NULL, G_PARAM_WRITABLE));
-    g_object_class_install_property(object, PROP_FORMULA, g_param_spec_string("formula", NULL, NULL, NULL, G_PARAM_WRITABLE));
-    g_object_class_install_property(object, PROP_TEXT, g_param_spec_string("text", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_MARKDOWN,
+                                    g_param_spec_string("markdown", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_FORMULA,
+                                    g_param_spec_string("formula", NULL, NULL, NULL, G_PARAM_WRITABLE));
+    g_object_class_install_property(object, PROP_TEXT,
+                                    g_param_spec_string("text", NULL, NULL, NULL, G_PARAM_WRITABLE));
 }
 
 static void embodied_document_init(EmbodiedDocument *self) {
@@ -485,6 +776,15 @@ static void embodied_document_init(EmbodiedDocument *self) {
     gtk_widget_add_controller(GTK_WIDGET(view), GTK_EVENT_CONTROLLER(click));
 }
 
-GtkWidget *document_view(const char *kind,const char *text,const char *path,const Session *session){
-    return g_object_new(embodied_document_get_type(),kind,text,NULL);
+GtkWidget *document_view(const char *kind, const char *text, const char *path, const Session *session) {
+    EmbodiedDocument *self = g_object_new(embodied_document_get_type(), NULL);
+    if (path && g_str_equal(kind, "markdown")) {
+        self->directory = g_path_get_dirname(path);
+        if (session && *session->alias) {
+            self->session = g_new(Session, 1);
+            *self->session = session_copy(session);
+        }
+    }
+    g_object_set(self, kind, text, NULL);
+    return GTK_WIDGET(self);
 }
