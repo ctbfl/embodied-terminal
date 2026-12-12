@@ -319,7 +319,7 @@ static void drag_begin(GtkGestureDrag *drag, double x, double y, Preview *v) {
     v->drag_y = gtk_adjustment_get_value(adjustment(v, TRUE));
 }
 static void drag_update(GtkGestureDrag *drag, double dx, double dy, Preview *v) {
-    if (!v->window || !v->zoom) return;
+    if (!v->expanded || !v->zoom) return;
     gtk_adjustment_set_value(adjustment(v, FALSE), v->drag_x - dx);
     gtk_adjustment_set_value(adjustment(v, TRUE), v->drag_y - dy);
 }
@@ -330,7 +330,7 @@ static void pinch(GtkGestureZoom *g, double factor, Preview *v) {
     resize(v, v->initial_zoom * factor, -1, -1);
 }
 static void clicked(GtkGestureClick *g, int count, double x, double y, Preview *v) {
-    if (count == 2 && v->window) {
+    if (count == 2 && v->expanded) {
         if (v->zoom)
             fit(v);
         else
@@ -338,13 +338,13 @@ static void clicked(GtkGestureClick *g, int count, double x, double y, Preview *
     }
 }
 static gboolean scroll(GtkEventController *ctrl, double dx, double dy, Preview *v) {
-    if (!v->window || !(gtk_event_controller_get_current_event_state(ctrl) & GDK_CONTROL_MASK))
+    if (!v->expanded || !(gtk_event_controller_get_current_event_state(ctrl) & GDK_CONTROL_MASK))
         return FALSE;
     double x = -1, y = -1;
     GdkEvent *event = gtk_event_controller_get_current_event(ctrl);
     if (event && gdk_event_get_position(event, &x, &y)) {
         graphene_point_t origin = GRAPHENE_POINT_INIT(x, y), point;
-        if (gtk_widget_compute_point(GTK_WIDGET(v->window), v->view, &origin, &point)) {
+        if (gtk_widget_compute_point(GTK_WIDGET(v->popup), v->view, &origin, &point)) {
             x = point.x;
             y = point.y;
         }
@@ -386,9 +386,10 @@ void preview_media(Preview *v) {
     }
 }
 void media_toggle(Preview *v) {
-    if (v->kind == IMAGE && v->window && v->bytes) {
+    if (v->kind == IMAGE && v->expanded && v->bytes) {
         double scale = gtk_widget_get_scale_factor(v->card);
-        request_detail(v, scale * MIN(940. / v->image.width, 700. / v->image.height));
+        request_detail(v, scale * MIN((double)v->large.width / v->image.width,
+                                      (double)v->large.height / v->image.height));
     }
 }
 gboolean media_key(Preview *v, guint key, GdkModifierType mods) {

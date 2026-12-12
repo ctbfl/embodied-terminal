@@ -41,9 +41,8 @@ struct Preview {
     gboolean local, explicit_link, closed, loaded, truncated, changing;
     GtkWidget *card, *content, *controls, *expand, *save, *subtitle, *view, *notice;
     GtkWidget *popup, *handle;
-    GdkRectangle popup_anchor;
-    int popup_x, popup_y;
-    GtkWindow *window;
+    GdkRectangle anchor, compact, large;
+    gboolean expanded;
     Image image;
     GtkWidget *picture, *zoom_label;
     double zoom, initial_zoom, drag_x, drag_y, anchor_x, anchor_y;
