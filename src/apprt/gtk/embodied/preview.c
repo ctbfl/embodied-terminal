@@ -264,10 +264,23 @@ static void show_panel(Preview *v) {
         gtk_widget_grab_focus(parent);
 }
 
+static void begin_drag(GtkGestureDrag *drag, double x, double y, Preview *v) {
+    if (!v->expanded || !GTK_IS_WINDOW(v->popup)) return;
+
+    // The window manager moves the expanded toplevel. Offsets measured
+    // inside it go stale when several motions precede a configure event.
+    GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(drag));
+    if (!event || !gdk_event_get_position(event, &x, &y)) return;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(v->popup));
+    gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), gdk_event_get_device(event),
+                            gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(drag)), x, y,
+                            gdk_event_get_time(event));
+}
+
 static void drag_panel(GtkGestureDrag *drag, double dx, double dy, Preview *v) {
     // GDK synthesizes untimed motion after a popup moves. Replaying that
     // delta moves it again even when the pointer is already stationary.
-    if (!v->popup ||
+    if (!v->popup || (v->expanded && GTK_IS_WINDOW(v->popup)) ||
         gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(drag)) == GDK_CURRENT_TIME)
         return;
     GdkRectangle *frame = v->expanded ? &v->large : &v->compact;
@@ -405,6 +418,7 @@ static void build(Preview *v) {
     gtk_box_append(GTK_BOX(header), v->handle);
     gtk_box_append(GTK_BOX(v->handle), title);
     GtkGesture *drag = gtk_gesture_drag_new();
+    g_signal_connect(drag, "drag-begin", G_CALLBACK(begin_drag), v);
     g_signal_connect(drag, "drag-update", G_CALLBACK(drag_panel), v);
     gtk_widget_add_controller(v->handle, GTK_EVENT_CONTROLLER(drag));
     v->subtitle = gtk_label_new("Local");
