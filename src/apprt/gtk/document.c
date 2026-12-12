@@ -769,6 +769,22 @@ static void scroll_table(GtkTextView *view, Range *r, GtkTextIter *a, GtkTextIte
     gtk_text_view_add_child_at_anchor(view, r->scroll, anchor);
 }
 
+// The same view moves between the compact card and the reading window.
+// Once a table fits, put it back into the main selection and copy range.
+static void inline_table(GtkTextBuffer *buffer, Range *r, GtkTextIter *anchor) {
+    GtkWidget *grid = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(r->scroll));
+    GtkTextBuffer *copy = gtk_text_view_get_buffer(GTK_TEXT_VIEW(grid));
+    GtkTextIter start, end, after = *anchor;
+    gtk_text_iter_forward_char(&after);
+    gtk_text_buffer_get_bounds(copy, &start, &end);
+    gtk_text_buffer_insert_range(buffer, &after, &start, &end);
+    gtk_text_buffer_get_iter_at_mark(buffer, anchor, r->mark);
+    after = *anchor;
+    gtk_text_iter_forward_char(&after);
+    gtk_text_buffer_delete(buffer, anchor, &after);
+    r->scroll = NULL;
+}
+
 static gboolean visible_work(gpointer data) {
     EmbodiedDocument *self = data;
     self->idle = 0;
@@ -778,7 +794,9 @@ static gboolean visible_work(gpointer data) {
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
     GdkRectangle rect;
     gtk_text_view_get_visible_rect(view, &rect);
-    if (rect.width < 48 || rect.height < 2) return G_SOURCE_REMOVE;
+    int width = rect.width - gtk_text_view_get_left_margin(view) -
+                gtk_text_view_get_right_margin(view) - 4;
+    if (width < 12 || rect.height < 2) return G_SOURCE_REMOVE;
     GtkTextIter top, bottom;
     gtk_text_view_get_line_at_y(view, &top, MAX(0, rect.y - 128), NULL);
     gtk_text_view_get_line_at_y(view, &bottom, rect.y + rect.height + 128, NULL);
@@ -803,7 +821,12 @@ static gboolean visible_work(gpointer data) {
         gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
         if (gtk_text_iter_compare(&a, &bottom) > 0) break;
         if (r->scroll) {
-            gtk_widget_set_size_request(r->scroll, MIN(r->table_width, rect.width - 36), -1);
+            if (r->table_width <= width) {
+                inline_table(buffer, r, &a);
+                schedule(self);
+                break;
+            }
+            gtk_widget_set_size_request(r->scroll, width, -1);
             continue;
         }
         if (r->done && r->style != PICTURE) continue;
@@ -811,8 +834,8 @@ static gboolean visible_work(gpointer data) {
         gtk_text_iter_forward_chars(&b, r->done ? 1 : r->end - r->start);
         if (gtk_text_iter_compare(&b, &top) < 0) continue;
         if (r->style == TABLE) {
-            if (r->table_width > rect.width - 36) {
-                scroll_table(view, r, &a, &b, rect.width - 36);
+            if (r->table_width > width) {
+                scroll_table(view, r, &a, &b, width);
                 schedule(self);
                 break;
             }
@@ -843,12 +866,12 @@ static gboolean visible_work(gpointer data) {
             ++d->pending;
             g_task_run_in_thread(task, decode);
         } else {
-            if (cached->picture) fit_picture(cached->picture, rect.width - 32);
+            if (cached->picture) fit_picture(cached->picture, width);
             if (r->done) continue;
             r->done = TRUE;
             if (cached->image || cached->picture) {
                 g_autoptr(GdkPaintable) paint = cached->image
-                                                    ? fit(cached->image, rect.width - 32)
+                                                    ? fit(cached->image, width)
                                                     : GDK_PAINTABLE(g_object_ref(cached->picture));
                 // Insert first so adjacent marks remain on the correct side.
                 gtk_text_buffer_insert_paintable(buffer, &b, paint);

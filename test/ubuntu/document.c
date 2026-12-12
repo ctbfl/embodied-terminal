@@ -230,6 +230,22 @@ static void wide_table(void) {
     }
     g_assert_cmpint(gtk_text_buffer_get_line_count(gtk_text_view_get_buffer(GTK_TEXT_VIEW(table))), >,
                     2);
+    gtk_window_set_default_size(window, 1190, 460);
+    deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    for (;;) {
+        gtk_text_buffer_get_start_iter(buffer, &a);
+        if (!gtk_text_iter_get_child_anchor(&a)) break;
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    g_autofree char *text = gtk_text_buffer_get_text(buffer, &a, &end, TRUE);
+    g_assert_true(g_str_has_prefix(text, "\tOne\tTwo\tThree\tFour\n"));
+    g_assert_nonnull(strstr(text, "12345"));
+    g_assert_nonnull(strstr(text, "\nAfter the table"));
+    g_assert_cmpint(pictures(buffer, NULL), ==, 1);
     gtk_window_destroy(window);
 }
 
