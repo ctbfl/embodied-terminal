@@ -141,6 +141,18 @@ A GTK benchmark on Xvfb opened an 82,720-byte Markdown document with 32 Python c
 
 The native build also pipelines SFTP reads and writes, interrupts pending I/O on cancellation and releases a static file's channel after reading it. The application still needs physical Wayland and GPU measurements, including frame time and power use.
 
+### Local PNG latency
+
+A separate hardware-accelerated run used Xwayland on an AMD integrated GPU, GNOME 50 Flatpak and Linux 6.17. Each trial selected the same local path in Bash, pressed Ctrl+Shift+C and closed the card after it appeared. Timing starts immediately before sending the shortcut and ends at the first GTK after-paint signal following insertion of the image. It excludes physical display scanout. The file was a 1913 × 1913 RGB PNG of 1,544,569 bytes.
+
+| Build | Trials | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Full frame via Glycin | 10 | 835.8 ms | 1141.0 ms |
+| Scaled PNG development build | 24 | 101.4 ms | 530.7 ms |
+| Installed bundle with scaled PNGs | 20 | 99.0 ms | 121.4 ms |
+
+A standalone Glycin probe traced one 970 ms frame request to a 950 ms `F_ADD_SEALS` call on the 10,978,707-byte shared RGB buffer. A synthetic test with a separate writer process reproduced the delay on this host without GTK or a PNG. The native decoder decompresses the full PNG, scales it and sends a 590 × 590 premultiplied texture (1,392,400 bytes) through a pipe. The slower development run also recorded one 498 ms preview in which the decoder spent 400 ms waiting on the CPU run queue. These samples do not bound worst-case latency. Other image formats that still use Glycin may encounter the shared-memory delay.
+
 ## Use the desktop app
 
 - Select a path in the terminal and press Ctrl+Shift+C. A compact preview opens in the pane. Click the card to expand it or click a supported OSC 8 file link directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
