@@ -10,6 +10,8 @@ GType embodied_document_get_type(void);
 
 static GtkTextView *render(const char *kind, const char *text) {
     GtkTextView *view = g_object_ref_sink(g_object_new(embodied_document_get_type(), kind, text, NULL));
+    // A visible preview can lay out its empty buffer before parsing finishes.
+    gtk_text_view_get_ltr_context(view);
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (!gtk_text_buffer_get_char_count(buffer)) {
@@ -18,6 +20,46 @@ static GtkTextView *render(const char *kind, const char *text) {
         g_usleep(1000);
     }
     return view;
+}
+
+static char *family_at(GtkTextBuffer *buffer, const char *word) {
+    GtkTextIter start, match;
+    gtk_text_buffer_get_start_iter(buffer, &start);
+    g_assert_true(gtk_text_iter_forward_search(&start, word, 0, &match, NULL, NULL));
+    g_autoptr(GSList) tags = gtk_text_iter_get_tags(&match);
+    char *family = NULL;
+    for (GSList *t = tags; t; t = t->next) {
+        gboolean set;
+        g_object_get(t->data, "family-set", &set, NULL);
+        if (!set) continue;
+        g_free(family);
+        g_object_get(t->data, "family", &family, NULL);
+    }
+    return family;
+}
+
+static void reader_fonts(GtkTextView *view) {
+    PangoFontMap *map = gtk_widget_get_font_map(GTK_WIDGET(view));
+    PangoContext *context = gtk_text_view_get_ltr_context(view);
+    g_assert_true(map != pango_cairo_font_map_get_default());
+    g_assert_true(pango_context_get_font_map(context) == map);
+    g_assert_true(pango_context_get_font_map(gtk_text_view_get_rtl_context(view)) == map);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    const char *words[] = {"标题", "bold", "中文"};
+    for (guint i = 0; i < G_N_ELEMENTS(words); i++) {
+        g_autofree char *family = family_at(buffer, words[i]);
+        g_assert_cmpstr(family, ==, "Noto Sans SC");
+    }
+    g_autoptr(PangoFontDescription) desc = pango_font_description_from_string("Noto Sans SC 12");
+    g_autoptr(PangoFont) font = pango_context_load_font(context, desc);
+    g_assert_nonnull(font);
+    g_autoptr(PangoFontDescription) actual = pango_font_describe(font);
+    g_assert_cmpstr(pango_font_description_get_family(actual), ==, "Noto Sans SC");
+    g_assert_true(pango_font_has_char(font, 'A'));
+    g_assert_true(pango_font_has_char(font, 0x4e2d));
+    g_autofree char *code = family_at(buffer, "int x");
+    g_assert_nonnull(code);
+    g_assert_true(g_str_has_suffix(code, ", Noto Sans SC"));
 }
 
 static const char *link_at(GtkTextBuffer *buffer, const char *word) {
@@ -174,6 +216,8 @@ static void wide_table(void) {
     g_assert_true(GTK_IS_SCROLLED_WINDOW(children[0]));
     GtkWidget *table = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(children[0]));
     g_assert_true(GTK_IS_TEXT_VIEW(table));
+    g_assert_true(pango_context_get_font_map(gtk_text_view_get_ltr_context(GTK_TEXT_VIEW(table))) ==
+                  gtk_widget_get_font_map(GTK_WIDGET(view)));
     GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(children[0]));
     GtkAdjustment *horizontal = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(children[0]));
     gint64 deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
@@ -294,6 +338,8 @@ int main(void) {
     g_assert_cmpint(pictures(buffer, NULL), ==, 0);
     GtkWindow *window = present(view);
     wait_for_pictures(view, 2);
+    reader_fonts(view);
+    g_assert_null(gtk_widget_get_font_map(GTK_WIDGET(plain)));
     GtkTextIter a, b;
     gtk_text_buffer_get_bounds(buffer, &a, &b);
     g_autofree char *s = gtk_text_buffer_get_slice(buffer, &a, &b, TRUE);
