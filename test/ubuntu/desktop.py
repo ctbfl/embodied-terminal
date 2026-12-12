@@ -24,6 +24,7 @@ from ssh import servers
 
 ROOT = Path(__file__).resolve().parents[2]
 TITLE = "Embodied Terminal desktop test"
+PREVIEW = "Embodied Terminal Preview"
 LOCAL = socket.gethostname()
 
 
@@ -160,7 +161,13 @@ def exercise(out, fixture):
 
     def button(name, target=window):
         rect = bounds(shown(name))
+        if target == window and name in ("Expand preview", "Close preview", "Play or pause"):
+            target = window_id(PREVIEW)
         xdo("mousemove", "--window", target, rect.x + rect.width // 2, rect.y + rect.height // 2, "click", 1)
+
+    def geometry(target):
+        lines = xdo("getwindowgeometry", "--shell", target).splitlines()
+        return {key: int(value) for key, value in (line.split("=") for line in lines)}
 
     def panes():
         return sorted((n for n in nodes(app) if n.get_name() == "Pane title"), key=lambda n: bounds(n).x)
@@ -222,9 +229,22 @@ def exercise(out, fixture):
     time.sleep(0.4)
     xdo("mousemove", "--window", window, 65, bounds(panes()[0]).y + 42, "click", "--repeat", 3,
         "--delay", 75, 1)
+    terminal = geometry(window)
+    xdo("mousemove", "--window", window, terminal["WIDTH"] - 100, 140)
     xdo("key", "ctrl+shift+c")
     wait(lambda: clipboard().strip() == str(fixture), "selected terminal path")
     shown(fixture.name)
+    panel = window_id(PREVIEW)
+    first = geometry(panel)
+    assert xdo("getwindowfocus") == window, "Preview took keyboard focus"
+    assert first["X"] + first["WIDTH"] > terminal["X"] + terminal["WIDTH"], first
+    xdo("mousemove", "--window", panel, 60, 21, "mousedown", 1, "sleep", 0.1,
+        "mousemove_relative", "--", -220, 100, "sleep", 0.2, "mouseup", 1)
+    moved = geometry(panel)
+    assert abs(first["X"] - moved["X"] - 220) <= 2, (first, moved)
+    assert abs(moved["Y"] - first["Y"] - 100) <= 2, (first, moved)
+    assert xdo("getwindowfocus") == window, "Dragging preview took keyboard focus"
+    print("Verified free floating preview outside the terminal, dragging and keyboard focus")
     button("Expand preview")
     shown("Shrink preview")
     zoom = window_id(fixture.name)
@@ -237,8 +257,21 @@ def exercise(out, fixture):
     capture("zoom.png")
     button("Shrink preview", zoom)
     shown("Expand preview")
+    restored = geometry(window_id(PREVIEW))
+    assert (moved["X"], moved["Y"]) == (restored["X"], restored["Y"]), restored
     button("Close preview")
     xdo("windowfocus", "--sync", window)
+    click(0)
+    screen_width, screen_height = map(int, xdo("getdisplaygeometry").split())
+    x, y = screen_width - 15, screen_height - 15
+    xdo("mousemove", x, y)
+    copy(fixture.as_uri())
+    shown(fixture.name)
+    flipped = geometry(window_id(PREVIEW))
+    assert 0 < x - flipped["X"] - flipped["WIDTH"] <= 32, flipped
+    assert 0 < y - flipped["Y"] - flipped["HEIGHT"] <= 32, flipped
+    button("Close preview")
+    print("Verified preview flips at the bottom-right screen edge")
     click(0)
     shell("printf '\\033[2J\\033[H\\033]8;;%s:4:2#L4\\007PREVIEW FILE\\033]8;;\\007\\n' " +
           shlex.quote(fixture.as_uri()))
