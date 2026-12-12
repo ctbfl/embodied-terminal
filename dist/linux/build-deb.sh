@@ -11,7 +11,7 @@ stage="$out/stage"
 pkg="$out/package"
 private="$pkg/usr/lib/embodied-terminal"
 arch=$(dpkg --print-architecture)
-version=0.1.1~dev.linux1
+version=0.1.1~dev.linux2
 pkg-config --print-errors --atleast-version=4.18 gtk4
 pkg-config --print-errors --atleast-version=1.7 libadwaita-1
 
@@ -55,6 +55,14 @@ cmake --build "$out/md4c-build" --target install
 
 export PATH="$native/bin:$PATH"
 export PKG_CONFIG_PATH="$native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+# Ubuntu pkgconf includes private Kerberos headers via libsoup and Poppler.
+# Zig accepts -I but rejects a separate -isystem token. Keep the correction
+# inside this build and retain the distribution's include paths.
+for pc in mit-krb5 mit-krb5-gssapi; do
+    if pkg-config --exists "$pc"; then
+        sed 's/-isystem /-I/g' "$(pkg-config --variable=pcfiledir "$pc")/$pc.pc" >"$native/lib/pkgconfig/$pc.pc"
+    fi
+done
 zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dflatpak=false -Dstrip=true \
     -Dversion-string=0.1.1-dev.linux -Dinstalled-exe-path=/usr/bin/embodied-terminal \
     -Demit-docs=false -fno-sys=oniguruma \
@@ -63,6 +71,7 @@ zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dflatpak=false -Dstrip=true \
 # Keep Ghostty's resource discovery and shell integration relative to its
 # executable. Do not claim /usr/bin/ghostty or its system data directories.
 mkdir -p "$pkg"/{DEBIAN,usr/bin,usr/share} "$private"/{bin,lib,share}
+install -Dm755 "$stage/libexec/embodied-decoder" "$private/libexec/embodied-decoder"
 install -m755 "$stage/bin/ghostty" "$private/bin/ghostty"
 ln -s ../lib/embodied-terminal/bin/ghostty "$pkg/usr/bin/embodied-terminal"
 install -m644 "$native/lib/liblasem-0.6.so.0" "$native/lib/libmd4c.so.0" "$private/lib/"
@@ -89,10 +98,11 @@ Maintainer: Embodied Terminal contributors <embodied-terminal@users.noreply.gith
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libadwaita-1-0 (>= 1.7),
  libgtk4-layer-shell0, libgtksourceview-5-0, libxml2-16,
- libegl1, libx11-6, libwayland-client0, libpython3.14, python3-gi,
- gir1.2-adw-1, gir1.2-gtksource-5, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0,
+ libegl1, libx11-6, libwayland-client0, libjson-glib-1.0-0, libsoup-3.0-0,
+ libglycin-gtk4-2-0, glycin-loaders, libturbojpeg0, libpoppler-glib8t64,
+ libgstreamer1.0-0, libgstreamer-plugins-base1.0-0,
  gstreamer1.0-gtk4, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
- openssh-client, procps, poppler-utils
+ openssh-client, procps
 Recommends: gstreamer1.0-libav, gstreamer1.0-plugins-bad
 Description: Embodied Terminal for Linux
  GTK terminal with split panes, local and SSH previews and file transfers.

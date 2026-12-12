@@ -1,6 +1,6 @@
 // Native Markdown and math previews. Only the GTK thread touches the view.
 // The worker produces UTF-8, character ranges and immutable textures.
-#include <adwaita.h>
+#include "embodied/preview.h"
 #include <gtksourceview/gtksource.h>
 #include <lsmmathmldocument.h>
 #include <lsmdomview.h>
@@ -18,7 +18,7 @@ G_DEFINE_FINAL_TYPE(EmbodiedDocument, embodied_document, GTK_TYPE_TEXT_VIEW)
 enum { PROP_MARKDOWN = 1, PROP_FORMULA, PROP_TEXT };
 
 typedef enum {
-    BOLD, ITALIC, STRIKE, MONO, QUOTE, HEADING, LINK, TABLE, CODE, MATH, N_STYLES
+    BOLD, ITALIC, STRIKE, MONO, QUOTE, HEADING, LINK, TABLE, CODE_BLOCK, MATH, N_STYLES
 } Style;
 
 typedef struct {
@@ -149,7 +149,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *data) {
     switch (type) {
     case MD_BLOCK_H: return begin(d, HEADING, NULL);
     case MD_BLOCK_QUOTE: return begin(d, QUOTE, NULL);
-    case MD_BLOCK_CODE: return begin(d, CODE, &((MD_BLOCK_CODE_DETAIL *)detail)->lang);
+    case MD_BLOCK_CODE: return begin(d, CODE_BLOCK, &((MD_BLOCK_CODE_DETAIL *)detail)->lang);
     case MD_BLOCK_OL:
     case MD_BLOCK_UL:
         if (d->list_depth == G_N_ELEMENTS(d->lists)) return 1;
@@ -367,7 +367,7 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
             tag = gtk_text_buffer_create_tag(buffer, NULL, "tabs", r->tabs, "family", "monospace",
                                               "wrap-mode", GTK_WRAP_NONE, NULL);
             break;
-        case CODE: {
+        case CODE_BLOCK: {
             tag = tags[MONO];
             if (!blocks || !budget || !r->detail || r->end - r->start > 32768) break;
             GtkSourceLanguageManager *manager = gtk_source_language_manager_get_default();
@@ -483,4 +483,8 @@ static void embodied_document_init(EmbodiedDocument *self) {
     GtkGesture *click = gtk_gesture_click_new();
     g_signal_connect(click, "released", G_CALLBACK(open_link), self);
     gtk_widget_add_controller(GTK_WIDGET(view), GTK_EVENT_CONTROLLER(click));
+}
+
+GtkWidget *document_view(const char *kind,const char *text,const char *path,const Session *session){
+    return g_object_new(embodied_document_get_type(),kind,text,NULL);
 }

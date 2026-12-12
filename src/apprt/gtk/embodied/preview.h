@@ -1,0 +1,61 @@
+#pragma once
+#include "desktop.h"
+#include <glycin-gtk4.h>
+#include <gtksourceview/gtksource.h>
+
+#define MEDIA_LIMIT (100u * 1024 * 1024)
+#define PIXEL_LIMIT (16u * 1024 * 1024)
+
+typedef struct {
+    GdkTexture *texture;
+    GlyImage *animation;
+    guint delay;
+    guint width, height;
+} Image;
+void image_clear(Image *image);
+gboolean image_decode(Image *image, GBytes *bytes, int w, int h, GCancellable *stop, GError **error);
+GBytes *read_file(const char *path, const Session *session, gsize limit, gboolean partial,
+                  gboolean *truncated, GCancellable *stop, GError **error);
+GdkTexture *picture_load(const char *source, const char *directory, const Session *session, int width,
+                         int height, GCancellable *stop, GError **error);
+
+typedef struct Playback Playback;
+typedef struct {
+    GSubprocess *child;
+    gulong cancel_id;
+    guint pages;
+} Pdf;
+GdkTexture *pdf_render(Pdf *pdf, GBytes *input, guint page, guint edge, GCancellable *stop,
+                       GError **error);
+void pdf_close(Pdf *pdf, GCancellable *stop);
+
+struct Preview {
+    Pane *pane;
+    Session session;
+    GCancellable *stop;
+    Kind kind;
+    char *input, *name, *path, *pwd;
+    gboolean local, explicit_link, closed, loaded, truncated, changing;
+    GtkWidget *card, *content, *controls, *expand, *save, *subtitle, *view, *notice;
+    GtkWindow *window;
+    Image image;
+    GtkWidget *picture, *zoom_label;
+    double zoom, initial_zoom, drag_x, drag_y, anchor_x, anchor_y;
+    guint timer, adjust, reload;
+    gboolean decoding;
+    Pdf pdf;
+    guint page;
+    GtkWidget *previous, *next, *number;
+    Playback *playback;
+    Remote *remote;
+    GBytes *bytes;
+};
+Preview *preview_ref(Preview *v);
+void preview_unref(gpointer v);
+void preview_error(Preview *v, const char *message);
+void preview_replace(Preview *v, GtkWidget *child);
+void preview_media(Preview *v);
+void media_toggle(Preview *v);
+gboolean media_key(Preview *v, guint key, GdkModifierType mods);
+void media_stop(Preview *v);
+GtkWidget *document_view(const char *kind, const char *text, const char *path, const Session *session);

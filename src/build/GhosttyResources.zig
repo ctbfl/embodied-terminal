@@ -243,13 +243,25 @@ fn addLinuxAppResources(
 ) !void {
     assert(cfg.target.result.os.tag == .linux);
 
-    const features = b.addInstallDirectory(.{
-        .source_dir = b.path("src/apprt/gtk/embodied"),
-        .install_dir = .prefix,
-        .install_subdir = "share/ghostty/embodied",
-        .include_extensions = &.{".py"},
-    });
-    try steps.append(b.allocator, &features.step);
+    if (cfg.app_runtime == .gtk and !cfg.emit_lib_vt) {
+        const decoder = b.addExecutable(.{
+            .name = "embodied-decoder",
+            .root_module = b.createModule(.{
+                .target = cfg.target,
+                .optimize = cfg.optimize,
+                .strip = cfg.strip,
+                .link_libc = true,
+            }),
+        });
+        decoder.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied/decoder.c") });
+        for ([_][]const u8{ "poppler-glib", "libturbojpeg", "cairo" }) |lib| {
+            decoder.root_module.linkSystemLibrary(lib, .{ .use_pkg_config = .force });
+        }
+        const install_decoder = b.addInstallArtifact(decoder, .{
+            .dest_dir = .{ .override = .{ .custom = "libexec" } },
+        });
+        try steps.append(b.allocator, &install_decoder.step);
+    }
     const languages = b.addInstallDirectory(.{
         .source_dir = b.path("src/apprt/gtk/embodied"),
         .install_dir = .prefix,
@@ -384,7 +396,7 @@ fn addLinuxAppResources(
 
     // Right click menu action for Nautilus. Note that this _must_ be named
     // `ghostty.py`. Using the full app id causes problems (see #5468).
-    try steps.append(b.allocator, &b.addInstallFile(
+    if (!cfg.flatpak) try steps.append(b.allocator, &b.addInstallFile(
         b.path("dist/linux/ghostty_nautilus.py"),
         "share/nautilus-python/extensions/ghostty.py",
     ).step);

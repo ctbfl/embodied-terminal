@@ -11,6 +11,8 @@ finish-args:
   - --device=all
   # Windowing
   - --share=ipc
+  # Fetch HTTP(S) resources referenced by Markdown previews.
+  - --share=network
   - --socket=fallback-x11
   - --socket=wayland
   - --socket=pulseaudio

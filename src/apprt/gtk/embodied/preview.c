@@ -1,0 +1,481 @@
+#include "preview.h"
+#include <sys/stat.h>
+
+Preview *preview_ref(Preview *v) {
+    return g_atomic_rc_box_acquire(v);
+}
+static void destroy(gpointer data) {
+    Preview *v = data;
+    pdf_close(&v->pdf, v->stop);
+    image_clear(&v->image);
+    g_clear_pointer(&v->bytes, g_bytes_unref);
+    if (v->remote) remote_free(v->remote);
+    session_clear(&v->session);
+    g_object_unref(v->stop);
+    g_free(v->input);
+    g_free(v->name);
+    g_free(v->path);
+    g_free(v->pwd);
+    pane_unref(v->pane);
+}
+void preview_unref(gpointer data) {
+    g_atomic_rc_box_release_full(data, destroy);
+}
+gboolean preview_expanded(Pane *p) {
+    return p->preview && p->preview->window;
+}
+void preview_close(Pane *p) {
+    Preview *v = g_steal_pointer(&p->preview);
+    if (!v) return;
+    v->closed = TRUE;
+    g_cancellable_cancel(v->stop);
+    media_stop(v);
+    if (v->window)
+        gtk_window_destroy(v->window);
+    else if (v->card) {
+        GtkWidget *parent = gtk_widget_get_parent(v->card);
+        if (GTK_IS_OVERLAY(parent)) gtk_overlay_remove_overlay(GTK_OVERLAY(parent), v->card);
+    }
+    g_clear_object(&v->card);
+    preview_unref(v);
+}
+void preview_replace(Preview *v, GtkWidget *child) {
+    if (v->view) gtk_box_remove(GTK_BOX(v->content), v->view);
+    gtk_widget_set_vexpand(child, TRUE);
+    gtk_widget_set_hexpand(child, TRUE);
+    gtk_box_append(GTK_BOX(v->content), child);
+    v->view = child;
+}
+void preview_error(Preview *v, const char *message) {
+    if (v->closed) return;
+    GtkWidget *label = gtk_label_new(message);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+    margins(label, 12, 12);
+    preview_replace(v, label);
+}
+static gboolean close_window(GtkWindow *window, Preview *v) {
+    preview_close(v->pane);
+    return TRUE;
+}
+static gboolean key(GtkEventControllerKey *ctrl, guint key, guint code, GdkModifierType state,
+                    Preview *v) {
+    if (key == GDK_KEY_Escape) {
+        preview_close(v->pane);
+        return TRUE;
+    }
+    return media_key(v, key, state);
+}
+static void buttons(Preview *v) {
+    gboolean expanded = v->window != NULL;
+    set_icon(v->expand, expanded ? "view-restore-symbolic" : "view-fullscreen-symbolic",
+             expanded ? "Shrink preview" : "Expand preview");
+    gtk_widget_set_visible(v->save, expanded && v->loaded && v->kind != FORMULA);
+    gtk_widget_set_visible(v->controls, v->kind == VIDEO || v->kind == AUDIO ||
+                                            (expanded && (v->kind == IMAGE || v->kind == PDF)));
+    if (v->loaded && v->kind == CODE && GTK_IS_SCROLLED_WINDOW(v->view)) {
+        GtkWidget *source = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(v->view));
+        if (GTK_SOURCE_IS_VIEW(source))
+            gtk_source_view_set_show_line_numbers(GTK_SOURCE_VIEW(source), expanded);
+    }
+}
+static void compact(Preview *v) {
+    GtkOverlay *overlay = pane_overlay(v->pane);
+    int width = gtk_widget_get_width(GTK_WIDGET(overlay)),
+        height = gtk_widget_get_height(GTK_WIDGET(overlay));
+    int w = MIN(430, width), h = MIN(295, height);
+    double x = v->explicit_link ? v->pane->x : width - w - 20, y = v->explicit_link ? v->pane->y : 10;
+    if (!v->explicit_link) {
+        GtkNative *native = gtk_widget_get_native(GTK_WIDGET(overlay));
+        GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(GTK_WIDGET(overlay)));
+        GdkDevice *device = seat ? gdk_seat_get_pointer(seat) : NULL;
+        double px, py;
+        if (native && device &&
+            gdk_surface_get_device_position(gtk_native_get_surface(native), device, &px, &py, NULL)) {
+            graphene_point_t pt = GRAPHENE_POINT_INIT(px, py), local;
+            if (gtk_widget_compute_point(GTK_WIDGET(native), GTK_WIDGET(overlay), &pt, &local)) {
+                x = local.x;
+                y = local.y;
+            }
+        }
+    }
+    gtk_widget_set_halign(v->card, GTK_ALIGN_START);
+    gtk_widget_set_valign(v->card, GTK_ALIGN_START);
+    gtk_widget_set_size_request(v->card, w, h);
+    gtk_widget_set_margin_start(v->card, CLAMP((int)x + 10, 0, width - w));
+    gtk_widget_set_margin_top(v->card, CLAMP((int)y + 12, 0, height - h));
+    gtk_overlay_add_overlay(overlay, v->card);
+}
+
+static gboolean move(gpointer data) {
+    Preview *v = data;
+    v->changing = FALSE;
+    if (v->closed || !pane_root(v->pane)) return G_SOURCE_REMOVE;
+    if (v->window) {
+        gtk_window_set_child(v->window, NULL);
+        gtk_window_destroy(v->window);
+        v->window = NULL;
+        compact(v);
+    } else {
+        v->window = GTK_WINDOW(gtk_window_new());
+        gtk_window_set_title(v->window, v->name);
+        gtk_window_set_default_size(v->window, 940, 700);
+        gtk_window_set_transient_for(v->window, pane_root(v->pane));
+        gtk_window_set_destroy_with_parent(v->window, TRUE);
+        gtk_overlay_remove_overlay(pane_overlay(v->pane), v->card);
+        gtk_widget_set_halign(v->card, GTK_ALIGN_FILL);
+        gtk_widget_set_valign(v->card, GTK_ALIGN_FILL);
+        margins(v->card, 0, 0);
+        gtk_widget_set_size_request(v->card, -1, -1);
+        gtk_window_set_child(v->window, v->card);
+        g_signal_connect(v->window, "close-request", G_CALLBACK(close_window), v);
+        GtkEventController *keys = gtk_event_controller_key_new();
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(key), v);
+        gtk_widget_add_controller(GTK_WIDGET(v->window), keys);
+        gtk_window_present(v->window);
+    }
+    buttons(v);
+    if (v->loaded) media_toggle(v);
+    return G_SOURCE_REMOVE;
+}
+static void toggle(Preview *v) {
+    if (!v->changing) {
+        v->changing = TRUE;
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, move, preview_ref(v), preview_unref);
+    }
+}
+static void click(GtkGestureClick *gesture, int count, double x, double y, Preview *v) {
+    if (!v->window) toggle(v);
+}
+
+typedef struct {
+    Preview *v;
+    GFile *file;
+} Save;
+static void save_worker(GTask *task, gpointer source, gpointer data, GCancellable *stop) {
+    Save *save = data;
+    Preview *v = save->v;
+    g_autoptr(GError) err = NULL;
+    if (!v->remote) {
+        g_autoptr(GFile) from = g_file_new_for_path(v->path);
+        if (!g_file_copy(from, save->file, G_FILE_COPY_OVERWRITE, stop, NULL, NULL, &err)) {
+            g_task_return_error(task, g_steal_pointer(&err));
+            return;
+        }
+    } else {
+        if (!session_check(&v->session, stop, &err)) {
+            g_task_return_error(task, g_steal_pointer(&err));
+            return;
+        }
+        g_autoptr(GFile) parent = g_file_get_parent(save->file);
+        g_autofree char *uuid = g_uuid_string_random();
+        g_autoptr(GFile) tmp = g_file_get_child(parent, uuid);
+        g_autoptr(GFileOutputStream) out = g_file_create(tmp, G_FILE_CREATE_PRIVATE, stop, &err);
+        if (out) {
+            g_autofree guint8 *buf = g_malloc(512 * 1024);
+            for (guint64 pos = 0; pos < remote_size(v->remote);) {
+                gssize n = remote_read(v->remote, pos, buf, 512 * 1024, &err);
+                if (n < 0 || !g_output_stream_write_all(G_OUTPUT_STREAM(out), buf, n, NULL, stop, &err))
+                    break;
+                pos += n;
+            }
+            if (!err && g_output_stream_close(G_OUTPUT_STREAM(out), stop, &err))
+                g_file_move(tmp, save->file, G_FILE_COPY_OVERWRITE, stop, NULL, NULL, &err);
+            if (err) g_file_delete(tmp, NULL, NULL);
+        }
+        if (err) {
+            g_task_return_error(task, g_steal_pointer(&err));
+            return;
+        }
+    }
+    g_task_return_boolean(task, TRUE);
+}
+static void saved(GObject *obj, GAsyncResult *res, gpointer data) {
+    Save *save = data;
+    g_autoptr(GError) err = NULL;
+    if (!g_task_propagate_boolean(G_TASK(res), &err) && !save->v->closed)
+        pane_alert(save->v->pane, err->message);
+    g_object_unref(save->file);
+    preview_unref(save->v);
+    g_free(save);
+}
+static void destination(GObject *obj, GAsyncResult *res, gpointer data) {
+    Preview *v = data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GFile) file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(obj), res, &err);
+    if (!v->closed && file && g_file_is_native(file)) {
+        Save *save = g_new(Save, 1);
+        save->v = v;
+        save->file = g_steal_pointer(&file);
+        g_autoptr(GTask) task = g_task_new(NULL, v->stop, saved, save);
+        g_task_set_task_data(task, save, NULL);
+        g_task_run_in_thread(task, save_worker);
+        return;
+    }
+    if (!v->closed && (!err || !g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED)))
+        pane_alert(v->pane, err ? err->message : "Choose a local destination");
+    preview_unref(v);
+}
+static void save_as(Preview *v) {
+    g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Save a Copy");
+    gtk_file_dialog_set_initial_name(dialog, v->name);
+    gtk_file_dialog_save(dialog, v->window, v->stop, destination, preview_ref(v));
+}
+
+static void build(Preview *v) {
+    v->card = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_VERTICAL, 5));
+    gtk_widget_add_css_class(v->card, "card");
+    gtk_widget_add_css_class(v->card, "embodied-preview");
+    gtk_widget_set_overflow(v->card, GTK_OVERFLOW_HIDDEN);
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    margins(header, 8, 4);
+    GtkWidget *title = label_new(v->name);
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(title), 36);
+    gtk_widget_set_tooltip_text(title, v->input);
+    gtk_widget_add_css_class(title, "heading");
+    gtk_box_append(GTK_BOX(header), title);
+    v->subtitle = gtk_label_new("Local");
+    gtk_widget_add_css_class(v->subtitle, "dim-label");
+    gtk_label_set_ellipsize(GTK_LABEL(v->subtitle), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(v->subtitle), 14);
+    gtk_box_append(GTK_BOX(header), v->subtitle);
+    v->save = icon_button(header, "document-save-as-symbolic", "Save a Copy", G_CALLBACK(save_as), v);
+    gtk_widget_set_visible(v->save, FALSE);
+    v->expand = icon_button(header, "view-fullscreen-symbolic", "Expand preview", G_CALLBACK(toggle), v);
+    icon_button(header, "window-close-symbolic", "Close preview", G_CALLBACK(preview_close), v->pane);
+    gtk_box_append(GTK_BOX(v->card), header);
+    v->content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(v->content, TRUE);
+    gtk_widget_set_overflow(v->content, GTK_OVERFLOW_HIDDEN);
+    gtk_box_append(GTK_BOX(v->card), v->content);
+    v->controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_halign(v->controls, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(v->controls, FALSE);
+    gtk_widget_set_margin_bottom(v->controls, 4);
+    gtk_box_append(GTK_BOX(v->card), v->controls);
+    GtkGesture *gesture = gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
+    g_signal_connect(gesture, "released", G_CALLBACK(click), v);
+    gtk_widget_add_controller(v->content, GTK_EVENT_CONTROLLER(gesture));
+    if (v->explicit_link) {
+        GtkWidget *spinner = gtk_spinner_new();
+        gtk_widget_set_halign(spinner, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(spinner, GTK_ALIGN_CENTER);
+        gtk_spinner_start(GTK_SPINNER(spinner));
+        preview_replace(v, spinner);
+    }
+    compact(v);
+}
+
+static GtkWidget *code_view(Preview *v, const char *text) {
+    g_autoptr(GtkSourceBuffer) buffer = gtk_source_buffer_new(NULL);
+    gtk_text_buffer_set_enable_undo(GTK_TEXT_BUFFER(buffer), FALSE);
+    gtk_source_buffer_set_highlight_matching_brackets(buffer, FALSE);
+    const char *language = file_language(v->name);
+    if (language && !v->truncated && strlen(text) <= 32768) {
+        GtkSourceLanguage *lang = gtk_source_language_manager_get_language(
+            gtk_source_language_manager_get_default(), language);
+        if (lang) gtk_source_buffer_set_language(buffer, lang);
+    }
+    gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
+    gtk_source_buffer_set_style_scheme(
+        buffer, gtk_source_style_scheme_manager_get_scheme(gtk_source_style_scheme_manager_get_default(),
+                                                           dark ? "Adwaita-dark" : "Adwaita"));
+    gtk_text_buffer_set_text(GTK_TEXT_BUFFER(buffer), text, -1);
+    GtkTextView *view = GTK_TEXT_VIEW(gtk_source_view_new_with_buffer(buffer));
+    gtk_text_view_set_editable(view, FALSE);
+    gtk_text_view_set_cursor_visible(view, FALSE);
+    gtk_text_view_set_monospace(view, TRUE);
+    gtk_text_view_set_wrap_mode(view, GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_left_margin(view, 12);
+    gtk_text_view_set_right_margin(view, 12);
+    gtk_text_view_set_top_margin(view, 12);
+    gtk_text_view_set_bottom_margin(view, 12);
+    return GTK_WIDGET(view);
+}
+
+static void update_page(Preview *v) {
+    char text[48];
+    g_snprintf(text, sizeof text, "Page %u of %u", v->page, v->pdf.pages);
+    gtk_label_set_text(GTK_LABEL(v->number), text);
+    gtk_widget_set_sensitive(v->previous, v->page > 1);
+    gtk_widget_set_sensitive(v->next, v->page < v->pdf.pages);
+}
+static void render_page(GTask *task, gpointer source, gpointer data, GCancellable *stop) {
+    Preview *v = data;
+    g_autoptr(GError) err = NULL;
+    GdkTexture *texture = pdf_render(&v->pdf, NULL, v->page, 1650, stop, &err);
+    if (texture)
+        g_task_return_pointer(task, texture, g_object_unref);
+    else
+        g_task_return_error(task, g_steal_pointer(&err));
+}
+static void rendered_page(GObject *obj, GAsyncResult *res, gpointer data) {
+    Preview *v = data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
+    if (tex && !v->closed) {
+        gtk_picture_set_paintable(GTK_PICTURE(v->picture), GDK_PAINTABLE(tex));
+        update_page(v);
+    } else if (!v->closed)
+        pane_alert(v->pane, err->message);
+    preview_unref(v);
+}
+static void turn(Preview *v, GtkWidget *button) {
+    gtk_widget_set_sensitive(v->previous, FALSE);
+    gtk_widget_set_sensitive(v->next, FALSE);
+    v->page += button == v->next ? 1 : -1;
+    g_autoptr(GTask) task = g_task_new(NULL, v->stop, rendered_page, preview_ref(v));
+    g_task_set_task_data(task, v, NULL);
+    g_task_run_in_thread(task, render_page);
+}
+
+static gboolean load(Preview *v, GError **error) {
+    if (v->kind == FORMULA) return TRUE;
+    gboolean relative = *v->input != '/' && !g_str_has_prefix(v->input, "~/");
+    if (!v->local && !session_resolve(&v->session, relative && !v->pwd, v->stop, error)) return FALSE;
+    gboolean stream = v->kind == AUDIO || v->kind == VIDEO;
+    gboolean text = v->kind == TEXT || v->kind == MARKDOWN || v->kind == CODE;
+    gsize limit = text ? (v->kind == MARKDOWN ? 4 : 1) * 1024 * 1024 : MEDIA_LIMIT;
+    if (*v->session.alias) {
+        v->remote = remote_open(&v->session, v->input, v->stop, error);
+        if (!v->remote) return FALSE;
+        v->path = g_strdup(remote_path(v->remote));
+        if (!stream) {
+            guint64 size = remote_size(v->remote);
+            if (size > limit && !text) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                    "File exceeds preview size limit");
+                return FALSE;
+            }
+            v->truncated = size > limit;
+            gsize n = MIN(limit, size);
+            g_autofree char *buf = g_malloc(n + 1);
+            if (remote_read(v->remote, 0, buf, n, error) < 0) return FALSE;
+            buf[n] = 0;
+            v->bytes = g_bytes_new_take(g_steal_pointer(&buf), n);
+        }
+        if (!session_check(&v->session, v->stop, error)) return FALSE;
+    } else {
+        const char *base = v->pwd ? v->pwd : v->session.cwd;
+        if (relative && (!base || *base != '/')) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Current directory unavailable");
+            return FALSE;
+        }
+        v->path = relative           ? g_build_filename(base, v->input, NULL)
+                  : *v->input == '~' ? g_build_filename(g_get_home_dir(), v->input + 2, NULL)
+                                     : g_strdup(v->input);
+        if (stream) {
+            if (!g_file_test(v->path, G_FILE_TEST_IS_REGULAR)) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Choose a regular file");
+                return FALSE;
+            }
+        } else {
+            v->bytes = read_file(v->path, NULL, limit, text, &v->truncated, v->stop, error);
+            if (!v->bytes) return FALSE;
+        }
+    }
+    if (text) {
+        gsize len;
+        const char *s = g_bytes_get_data(v->bytes, &len);
+        const char *end;
+        if (!g_utf8_validate(s, len, &end)) {
+            if (v->truncated && len - (end - s) < 4 &&
+                g_utf8_get_char_validated(end, len - (end - s)) == (gunichar)-2) {
+                char *copy = g_strndup(s, end - s);
+                g_bytes_unref(v->bytes);
+                v->bytes = g_bytes_new_take(copy, strlen(copy));
+            } else {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                    "Choose a UTF-8 text file");
+                return FALSE;
+            }
+        }
+    } else if (v->kind == IMAGE) {
+        if (!image_decode(&v->image, v->bytes, 860, 590, v->stop, error)) return FALSE;
+        if (v->image.width <= (guint)gdk_texture_get_width(v->image.texture))
+            g_clear_pointer(&v->bytes, g_bytes_unref);
+    } else if (v->kind == PDF) {
+        v->page = 1;
+        v->image.texture = pdf_render(&v->pdf, v->bytes, 1, 1650, v->stop, error);
+        g_clear_pointer(&v->bytes, g_bytes_unref);
+        if (!v->image.texture) return FALSE;
+    }
+    return TRUE;
+}
+static void worker(GTask *task, gpointer obj, gpointer data, GCancellable *stop) {
+    g_autoptr(GError) err = NULL;
+    if (load(data, &err))
+        g_task_return_boolean(task, TRUE);
+    else
+        g_task_return_error(task, g_steal_pointer(&err));
+}
+static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
+    Preview *v = data;
+    g_autoptr(GError) err = NULL;
+    gboolean ok = g_task_propagate_boolean(G_TASK(res), &err);
+    if (v->closed) goto end;
+    if (!pane_root(v->pane) || (!v->explicit_link && (!pane_focused(v->pane) || !ok))) {
+        preview_close(v->pane);
+        goto end;
+    }
+    if (!v->card) build(v);
+    if (!ok) {
+        preview_error(v, err->message);
+        goto end;
+    }
+    v->loaded = TRUE;
+    if (*v->session.alias) gtk_label_set_text(GTK_LABEL(v->subtitle), session_host(&v->session));
+    if (v->kind == PDF) {
+        v->picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(v->image.texture));
+        g_clear_object(&v->image.texture);
+        preview_replace(v, v->picture);
+        v->previous =
+            icon_button(v->controls, "go-previous-symbolic", "Previous page", G_CALLBACK(turn), v);
+        v->number = gtk_label_new("");
+        gtk_box_append(GTK_BOX(v->controls), v->number);
+        v->next = icon_button(v->controls, "go-next-symbolic", "Next page", G_CALLBACK(turn), v);
+        update_page(v);
+    } else if (v->kind == IMAGE || v->kind == AUDIO || v->kind == VIDEO)
+        preview_media(v);
+    else {
+        const char *text = v->kind == FORMULA ? v->input : g_bytes_get_data(v->bytes, NULL);
+        GtkWidget *view = v->kind == CODE ? code_view(v, text)
+                                          : document_view(v->kind == MARKDOWN ? "markdown"
+                                                          : v->kind == TEXT   ? "text"
+                                                                              : "formula",
+                                                          text, v->path, &v->session);
+        preview_replace(v, scroller(view));
+        if (v->truncated) {
+            GtkWidget *notice = gtk_label_new("Preview truncated — save a copy for the complete file");
+            gtk_widget_add_css_class(notice, "dim-label");
+            gtk_box_append(GTK_BOX(v->content), notice);
+        }
+        g_clear_pointer(&v->bytes, g_bytes_unref);
+    }
+    buttons(v);
+end:
+    preview_unref(v);
+}
+void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean explicit_link) {
+    if (kind == HIDDEN || p->closed || !pane_root(p) || !pane_overlay(p)) return;
+    for (GList *it = panes; it; it = it->next)
+        preview_close(it->data);
+    Preview *v = p->preview = g_atomic_rc_box_new0(Preview);
+    v->pane = pane_ref(p);
+    v->stop = g_cancellable_new();
+    v->session = session_copy(&p->session);
+    v->input = g_strdup(path);
+    v->name = kind == FORMULA ? g_strdup("Formula") : g_path_get_basename(path);
+    v->kind = kind;
+    v->explicit_link = explicit_link;
+    v->local = local;
+    g_object_get(p->surface, "pwd", &v->pwd, NULL);
+    if (explicit_link) build(v);
+    g_autoptr(GTask) task = g_task_new(NULL, v->stop, loaded, preview_ref(v));
+    g_task_set_task_data(task, v, NULL);
+    g_task_run_in_thread(task, worker);
+}

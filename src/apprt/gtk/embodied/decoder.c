@@ -1,0 +1,87 @@
+// Separate PDF/JPEG process. Only the requested pixels cross the pipe.
+// Reuse the Poppler document for all page changes in this preview.
+#include <poppler.h>
+#include <turbojpeg.h>
+#include <stdio.h>
+#include <sys/resource.h>
+#include <sys/prctl.h>
+#include <math.h>
+
+static gboolean write_pixels(guint32 width, guint32 height, guint32 pages, guint8 *pixels,
+                             int channels) {
+    guint32 header[] = {width, height, pages};
+    return fwrite(header, sizeof header, 1, stdout) == 1 &&
+           fwrite(pixels, width * height * channels, 1, stdout) == 1 && fflush(stdout) == 0;
+}
+static int pdf(GBytes *bytes) {
+    g_autoptr(GError) error = NULL;
+    PopplerDocument *doc = poppler_document_new_from_bytes(bytes, NULL, &error);
+    if (!doc) {
+        g_printerr("Cannot open PDF: %s\n", error->message);
+        return 1;
+    }
+    int pages = poppler_document_get_n_pages(doc);
+    guint32 req[2];
+    while (fread(req, sizeof req, 1, stdin) == 1) {
+        if (!req[0] || req[0] > (guint)pages || !req[1] || req[1] > 4096) return 1;
+        PopplerPage *page = poppler_document_get_page(doc, req[0] - 1);
+        if (!page) return 1;
+        double w, h;
+        poppler_page_get_size(page, &w, &h);
+        if (!isfinite(w) || !isfinite(h) || w < 1 || h < 1) return 1;
+        double factor = req[1] / MAX(w, h);
+        int width = ceil(w * factor), height = ceil(h * factor);
+        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+        cairo_t *cr = cairo_create(surface);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_paint(cr);
+        cairo_scale(cr, factor, factor);
+        poppler_page_render(page, cr);
+        g_object_unref(page);
+        cairo_surface_flush(surface);
+        if (cairo_status(cr) != CAIRO_STATUS_SUCCESS ||
+            !write_pixels(width, height, pages, cairo_image_surface_get_data(surface), 4))
+            return 1;
+        cairo_destroy(cr);
+        cairo_surface_destroy(surface);
+    }
+    g_object_unref(doc);
+    return 0;
+}
+static int jpeg(GBytes *bytes) {
+    guint32 req[2];
+    if (fread(req, sizeof req, 1, stdin) != 1 || !req[0] || !req[1]) return 1;
+    gsize size;
+    const guint8 *input = g_bytes_get_data(bytes, &size);
+    tjhandle decoder = tjInitDecompress();
+    int w, h, sub, color, count;
+    if (!decoder || tjDecompressHeader3(decoder, input, size, &w, &h, &sub, &color) < 0 || w <= 0 ||
+        h <= 0)
+        return 1;
+    tjscalingfactor *scales = tjGetScalingFactors(&count);
+    double target = MIN(1.0, MIN((double)req[0] / w, (double)req[1] / h));
+    int width = w, height = h;
+    for (int i = 0; i < count; i++) {
+        double factor = (double)scales[i].num / scales[i].denom;
+        if (factor >= target && TJSCALED(w, scales[i]) <= width) {
+            width = TJSCALED(w, scales[i]);
+            height = TJSCALED(h, scales[i]);
+        }
+    }
+    if ((guint64)width * height > 16 * 1024 * 1024) return 1;
+    g_autofree guint8 *pixels = g_malloc_n(width * height, 3);
+    if (tjDecompress2(decoder, input, size, pixels, width, 0, height, TJPF_RGB, 0) < 0) return 1;
+    tjDestroy(decoder);
+    return write_pixels(width, height, 1, pixels, 3) ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    const struct rlimit memory = {1024ul * 1024 * 1024, 1024ul * 1024 * 1024};
+    if (setrlimit(RLIMIT_AS, &memory) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return 1;
+    guint32 size;
+    if (fread(&size, 4, 1, stdin) != 1 || !size || size > 100 * 1024 * 1024) return 1;
+    g_autoptr(GBytes) bytes = g_bytes_new_take(g_malloc(size), size);
+    if (fread((void *)g_bytes_get_data(bytes, NULL), size, 1, stdin) != 1) return 1;
+    return !strcmp(argv[1], "pdf") ? pdf(bytes) : jpeg(bytes);
+}

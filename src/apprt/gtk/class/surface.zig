@@ -49,7 +49,7 @@ const DesktopNotifications = @import("../desktop_notifications.zig");
 
 const log = std.log.scoped(.gtk_ghostty_surface);
 
-extern fn embodied_attach(resources: [*:0]const u8, surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, tty: [*:0]const u8, automate: ?*const fn (*Surface, [*:0]const u8, [*:0]const u8, *?[*:0]u8) callconv(.c) c_int) *anyopaque;
+extern fn embodied_attach(surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, automate: ?*const fn (*Surface, [*:0]const u8, [*:0]const u8, *?[*:0]u8) callconv(.c) c_int) *anyopaque;
 extern fn embodied_drop(pane: *anyopaque, list: ?*glib.SList, file: ?*gio.File) c_int;
 extern fn embodied_detach(pane: *anyopaque) void;
 extern fn embodied_event(pane: *anyopaque, method: [*:0]const u8, text: [*:0]const u8, x: f64, y: f64) c_int;
@@ -3816,11 +3816,7 @@ pub const Surface = extern struct {
         errdefer surface.deinit();
 
         if (comptime builtin.os.tag == .linux) {
-            if (global.resourcesDir().app()) |resources| {
-                const path = try alloc.dupeSentinel(u8, resources, 0);
-                defer alloc.free(path);
-                priv.embodied = embodied_attach(path.ptr, self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", "", if (config.@"gtk-automation") automationRequest else null);
-            }
+            priv.embodied = embodied_attach(self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", if (config.@"gtk-automation") automationRequest else null);
         }
 
         // Store it!
