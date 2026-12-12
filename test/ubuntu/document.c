@@ -325,6 +325,22 @@ static void markdown_video(void) {
     g_assert_null(labelled(widget, "inline.mp4"));
     g_signal_emit_by_name(play_button(first), "clicked");
     wait_label(first, "0:01");
+    GtkWidget *card = gtk_widget_get_last_child(first);
+    GtkWidget *controls = gtk_widget_get_last_child(card);
+    GtkButton *pause = GTK_BUTTON(gtk_widget_get_first_child(controls));
+    g_assert_cmpstr(gtk_button_get_icon_name(pause), ==, "media-playback-pause-symbolic");
+    GtkTextView *view = GTK_TEXT_VIEW(widget);
+    GtkTextIter iter;
+    gtk_text_buffer_get_end_iter(gtk_text_view_get_buffer(view), &iter);
+    gtk_text_view_scroll_to_iter(view, &iter, 0, TRUE, 0, 1);
+    deadline = g_get_monotonic_time() + 4 * G_TIME_SPAN_SECOND;
+    while (strcmp(gtk_button_get_icon_name(pause), "media-playback-start-symbolic")) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    gtk_text_buffer_get_start_iter(gtk_text_view_get_buffer(view), &iter);
+    gtk_text_view_scroll_to_iter(view, &iter, 0, TRUE, 0, 0);
     g_signal_emit_by_name(play_button(second), "clicked");
     wait_label(second, "Could not play · Click to retry");
     g_assert_null(labelled(first, "0:01"));
