@@ -37,9 +37,17 @@ Click an OSC 8 `file://` link to preview a supported file.
 | Documents | PDF, and Markdown with LaTeX display formulas |
 | Audio | MP3, WAV, M4A, AIFF |
 
-Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file locally. Remote video streams on demand. Remote images, audio and PDFs support up to 100 MiB each. Markdown supports 4 MiB and other text supports 1 MiB.
+Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file locally. Remote audio and video stream on demand. On macOS, large PDFs can show the first page while the full document downloads. Remote images, audio and PDFs have a 100 MiB limit, Markdown has a 4 MiB limit and text or code has a 1 MiB limit.
 
 ### Read your agent's notes with the formulas rendered
+
+Markdown previews show images from the same machine as the document. A relative path like `![Plot](figures/plot.png)` starts in the Markdown file’s directory, including when you open it over SSH. Reference links, embedded base64 images and standalone `<img src="…">` tags also work.
+
+On macOS, to fetch an HTTP or HTTPS image, expand the preview and click **Load image**. To load web images whenever a document opens, enable **Settings → Media Preview → Automatically load web images in Markdown**. This lets image hosts receive requests from your Mac.
+
+Use `![Rollout](./videos/run.mp4)` to embed an MP4 or `[![Rollout](cover.png)](./videos/run.mp4)` to supply a poster. HTML `<video src="…">` and `<video><source src="…"></video>` work too. A regular `[link](./videos/run.mp4)` stays a link until you click it.
+
+Click to play a local, SSH, or web video. Only explicit `.mp4` paths start the player. Video data loads on demand, playback pauses when the video scrolls out of view, and starting another video stops the previous one.
 
 Markdown previews render LaTeX display blocks written between `\[` and `\]`. You can also copy a single block, with its delimiters, to preview that formula on its own.
 
@@ -78,7 +86,7 @@ Themes, fonts and key bindings use Ghostty's configuration options, which are co
 
 ## SSH setup
 
-Embodied Terminal uses the aliases in your `~/.ssh/config`. Previews and uploads follow the active pane’s SSH destination, so files come from the machine you are looking at. If the final host cannot be confirmed, previews are skipped and upload requests show an explanation.
+Embodied Terminal uses the aliases in your `~/.ssh/config`. Copied paths are read from the SSH connection registered to the focused pane, even while Codex or Vim is running. Relative paths start in the remote shell’s working directory. If the program uses a different directory, copy an absolute path.
 
 | Connection | Server key on your computer | Jump host | What to do |
 | --- | --- | --- | --- |
@@ -97,7 +105,7 @@ Host <shortcut-name>
 
 Your computer must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
 
-The final host must offer SFTP. If you type `ssh` inside a remote shell, open a new pane to that host before you transfer files. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
+The final host must offer SFTP. If you manually run `ssh` from host A to host B, copied paths still open on A. Open a pane connected to B to preview or upload files there. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
 

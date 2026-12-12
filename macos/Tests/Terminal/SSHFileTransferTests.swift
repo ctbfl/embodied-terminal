@@ -20,8 +20,21 @@ struct SSHFileTransferTests {
     @Test func foregroundShellGroupSupportsParenthesesInProcessNames() {
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (a shell (login)) S 2 10 10 1 24 0") == 24)
         #expect(SFTPClient.foregroundProcessGroup(from: "10 (shell) S 2 10 10 0 -1 0") == nil)
-        let groups = SFTPClient.processGroups(from: "10 (a shell (login)) S 2 10 10 1 24 0")
-        #expect(groups?.shell == 10 && groups?.foreground == 24)
+    }
+
+    @Test func absoluteClipboardPathDoesNotProbeTheRemoteProcessGroup() throws {
+        let log = Pipe()
+        try withSFTPServer(log: log) { client, root in
+            let path = root.appendingPathComponent("chart.png")
+            try Data([1]).write(to: path)
+            let opened = try client.openClipboardPreviewFile(path.path, shellPID: 1234, lastShellDirectory: nil)
+            try client.close(opened.file)
+        }
+        // macOS has no procfs, so checking for a successful open alone would
+        // miss a regression that reads Linux process state before the file.
+        let requests = try #require(String(data: log.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8))
+        #expect(requests.contains("chart.png"))
+        #expect(!requests.contains("/proc/"))
     }
 
     @Test func uploadsWithLiteralNamesAndKeepsBothFiles() throws {
@@ -143,7 +156,106 @@ struct SSHFileTransferTests {
         }
     }
 
+    @Test func imageCacheIsScopedToTheConnectionAndRevalidatesMetadata() throws {
+        try withSFTPServer { client, root in
+            let original = root.appendingPathComponent("plot.png")
+            let destination = root.appendingPathComponent("copy.png")
+            let first = try MarkdownImageTests.png()
+            let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+            func update(_ bytes: Data, at date: Date) throws {
+                try bytes.write(to: original, options: .atomic)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: original.path)
+            }
+            func copy(_ sftp: SFTPClient) throws -> Bool {
+                let handle = try sftp.openRegularFile(original.path)
+                defer { try? sftp.close(handle) }
+                return try sftp.copyPreview(handle, path: original.path, to: destination, checkCancellation: {})
+            }
+            try update(first, at: timestamp)
+            #expect(try !copy(client))
+            try FileManager.default.removeItem(at: destination)
+            #expect(try copy(client))
+            #expect(try Data(contentsOf: destination) == first)
+            let image = try MarkdownMediaSource.remoteImage(client: client, path: original.path,
+                                                            maxBytes: first.count, maxEdge: 240, check: {})
+            #expect(image.width == 240 && image.height == 120)
+            try withSFTPServer { other, _ in
+                let hit = try copy(other)
+                #expect(!hit)
+            }
+            let replacement = Data(repeating: 24, count: first.count)
+            try update(replacement, at: timestamp.addingTimeInterval(1))
+            #expect(try !copy(client))
+            #expect(try Data(contentsOf: destination) == replacement)
+            try update(Data([1, 2]), at: timestamp.addingTimeInterval(1))
+            #expect(try !copy(client))
+            try update(Data([3, 4]), at: Date())
+            #expect(try !copy(client))
+            #expect(try !copy(client))
+            #expect(try Data(contentsOf: destination) == Data([3, 4]))
+            try FileManager.default.removeItem(at: original)
+            #expect(throws: SFTPClient.Failure.self) { try copy(client) }
+        }
+    }
+
+    @Test func downloadsPipelineMultipleRangesAndCheckLimitsBeforeCreatingFiles() throws {
+        try withSFTPServer { client, root in
+            let original = root.appendingPathComponent("large.png")
+            let target = root.appendingPathComponent("result.png")
+            let bytes = Data((0..<(SFTPClient.rangeSize * 2 + 987)).map { UInt8($0 % 251) })
+            try bytes.write(to: original)
+            #expect(throws: SFTPClient.Failure.self) {
+                try client.download(original.path, to: target, maxBytes: bytes.count - 1, checkCancellation: {})
+            }
+            #expect(!FileManager.default.fileExists(atPath: target.path))
+            try client.download(original.path, to: target, maxBytes: bytes.count, checkCancellation: {})
+            #expect(try Data(contentsOf: target) == bytes)
+        }
+    }
+
+    @Test func largePDFShowsItsFirstPageAndReusesTheFetchedBlocks() throws {
+        try withSFTPServer { client, root in
+            let input = root.appendingPathComponent("sample.pdf")
+            let output = root.appendingPathComponent("copy.pdf")
+            let content = "1 0 0 rg 0 0 200 100 re f\n"
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>",
+                "<< /Length \(content.utf8.count) >>\nstream\n\(content)endstream",
+            ]
+            var pdf = "%PDF-1.4\n"
+            var table = "xref\n0 5\n0000000000 65535 f \n"
+            for (index, object) in objects.enumerated() {
+                table += String(format: "%010d 00000 n \n", pdf.utf8.count)
+                pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+            }
+            pdf += String(repeating: "% padding\n", count: 500_000)
+            let offset = pdf.utf8.count
+            pdf += table + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+            try Data(pdf.utf8).write(to: input)
+            let transfer = SSHFileTransfer(source: .init(alias: "example", route: .init(socket: "/unused", relayTarget: nil), shellPID: 9))
+            let delivered = PageDelivery()
+            let prefetch = PDFPreview.prefetch(client: client, transfer: transfer) { frame in
+                #expect(frame.width == 808 && frame.height == 432)
+                #expect(!FileManager.default.fileExists(atPath: output.path))
+                delivered.fulfill()
+            }
+            try client.download(input.path, to: output, maxBytes: pdf.utf8.count, prefetch: prefetch, checkCancellation: {})
+            #expect(delivered.wasCalled)
+            #expect(try Data(contentsOf: output) == Data(pdf.utf8))
+        }
+    }
+
+    private final class PageDelivery: @unchecked Sendable {
+        private let lock = NSLock()
+        private var called = false
+        var wasCalled: Bool { lock.withLock { called } }
+        func fulfill() { lock.withLock { called = true } }
+    }
+
     private func withSFTPServer(
+        log: Pipe? = nil,
         _ body: (SFTPClient, URL) throws -> Void
     ) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -152,9 +264,10 @@ struct SSHFileTransferTests {
 
         let input = Pipe()
         let output = Pipe()
-        let diagnostics = Pipe()
+        let diagnostics = log ?? Pipe()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/libexec/sftp-server")
+        if log != nil { process.arguments = ["-e", "-l", "INFO"] }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = diagnostics

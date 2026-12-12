@@ -37,9 +37,17 @@
 | 文档 | PDF，以及支持 LaTeX 独立公式的 Markdown |
 | 音频 | MP3、WAV、M4A、AIFF |
 
-展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远程视频按需流式读取，远程图片、音频和 PDF 单个文件上限为 100 MiB，Markdown 文件上限为 4 MiB，其他文本上限为 1 MiB。
+展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远端音视频按需加载。macOS 上较大的 PDF 可在下载期间先显示首页。远端图片、音频和 PDF 上限为 100 MiB，Markdown 上限为 4 MiB，文本和代码上限为 1 MiB。
 
 ### 阅读智能体的 Markdown 笔记和公式
+
+Markdown 预览会从文档所在的机器加载图片。例如 `![曲线](figures/plot.png)` 会从 Markdown 文件所在目录查找，在 SSH 窗格中也一样。也支持引用式图片、内嵌的 Base64 图片和独立的 `<img src="…">` 标签。
+
+macOS 上，HTTP 和 HTTPS 图片默认在展开预览并点击 **Load image** 后加载。在 **Settings → Media Preview** 中开启 **Automatically load web images in Markdown** 后，每次预览都会由你的 Mac 自动向图片所在网站发出请求。
+
+用 `![回放](./videos/run.mp4)` 嵌入视频，或用 `[![回放](cover.png)](./videos/run.mp4)` 指定封面。也支持 HTML 的 `<video src="…">` 和 `<video><source src="…"></video>`。普通的 `[播放链接](./videos/run.mp4)` 在点击前保留文字形式。
+
+点击后才加载本地、SSH 或网页视频。只有路径明确以 `.mp4` 结尾时才会启用内嵌播放。视频完全滚出视野后自动暂停，在同一文档中播放另一个视频时，上一段会停止。
 
 Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可以直接复制一段完整公式，连同两端的分隔符一起复制，即可单独预览该公式。
 
@@ -92,7 +100,7 @@ flatpak run dev.embodied.terminal
 
 ## SSH 配置
 
-Embodied Terminal 使用 `~/.ssh/config` 中的 SSH 别名。预览和上传都以当前窗格的 SSH 目标为准。无法确认最终主机时，应用会跳过预览，并在发起上传时给出提示。
+Embodied Terminal 使用 `~/.ssh/config` 中的 SSH 别名。在 Codex、Vim 等程序里复制路径时，预览仍使用当前聚焦窗格绑定的 SSH 连接。相对路径从远端 shell 的工作目录解析。如果程序使用了其他目录，请复制绝对路径。
 
 | 连接方式 | 本机持有登录目标服务器的密钥 | 经跳板机 | 配置方式 |
 | --- | --- | --- | --- |
@@ -111,7 +119,7 @@ Host <shortcut-name>
 
 本机必须能免密 SSH 登录网关，网关也必须能免密 SSH 登录目标服务器。`<target-server>` 填网关用来访问目标服务器的名称或 SSH 别名。之后运行 `ssh <shortcut-name>`，文件就会传到最终的目标服务器。
 
-最终目标必须提供 SFTP。如果是在远程 shell 里又执行了一次 `ssh`，请先开一个直接连接到最终目标的窗格，再传输文件。脚本决定的连接目标无法用于自动传输。对于可读取远程 shell 当前目录的 Linux 服务器，上传窗口会自动填入该目录。
+最终目标必须提供 SFTP。如果在主机 A 上手动执行 `ssh` 登录主机 B，复制路径时仍会从 A 读取文件。要预览或上传 B 上的文件，请打开连接到 B 的窗格。脚本决定的连接目标无法用于自动传输。对于可读取远程 shell 当前目录的 Linux 服务器，上传窗口会自动填入该目录。
 
 ## 开发
 

@@ -4,6 +4,15 @@ import Testing
 
 @Suite
 struct ClipboardFilePreviewTests {
+    @Test func largeClipboardTextIsRejectedBeforeURLAndPathParsing() {
+        let code = String(repeating: "print('sample')\n", count: 65536)
+        #expect(MathPreview.clipboardBody(from: code) == nil)
+        #expect(MediaFilePreview.explicitLocalURL(from: code) == nil)
+        #expect(MediaFilePreview.clipboardFilePath(from: code) == nil)
+        #expect(MathPreview.clipboardBody(from: "  \n\\[x+1\\]") == "x+1")
+        #expect(MediaFilePreview.explicitLocalURL(from: "  'file:///work/result.png' ")?.path == "/work/result.png")
+    }
+
     @Test(arguments: [
         ("plot.png", "plot.png"),
         ("./plot [1].png", "./plot [1].png"),

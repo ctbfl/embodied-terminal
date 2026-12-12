@@ -5,6 +5,7 @@ import AVKit
 final class RemotePreviewVideoPlayback {
     let view = AVPlayerView()
     var onError: ((String) -> Void)?
+    var onReady: (() -> Void)?
 
     private var player: AVPlayer?
     private var looper: AVPlayerLooper?
@@ -24,8 +25,13 @@ final class RemotePreviewVideoPlayback {
         view.allowsPictureInPicturePlayback = false
     }
 
-    func play(file: URL) {
-        play(asset: AVURLAsset(url: file), stream: nil)
+    func play(url: URL) {
+        play(asset: AVURLAsset(url: url), stream: nil)
+    }
+
+    func pause() {
+        player?.pause()
+        stream?.setPaused(true)
     }
 
     func play(stream: RemoteVideoStream) {
@@ -43,8 +49,8 @@ final class RemotePreviewVideoPlayback {
                 guard let self, self.token == current, !Task.isCancelled else { return }
 
                 let item = AVPlayerItem(asset: asset)
-                if let stream {
-                    stream.configureReadAhead(duration: duration.seconds)
+                if stream != nil || !asset.url.isFileURL {
+                    stream?.configureReadAhead(duration: duration.seconds)
                     self.playStreamingItem(item, stream: stream, token: current)
                 } else {
                     self.playLocalItem(item, token: current)
@@ -70,7 +76,7 @@ final class RemotePreviewVideoPlayback {
         player.play()
     }
 
-    private func playStreamingItem(_ item: AVPlayerItem, stream: RemoteVideoStream, token current: UUID) {
+    private func playStreamingItem(_ item: AVPlayerItem, stream: RemoteVideoStream?, token current: UUID) {
         item.preferredForwardBufferDuration = 3
         // A single item avoids the duplicate reads from AVPlayerLooper's queued copies.
         let player = AVPlayer(playerItem: item)
@@ -78,13 +84,16 @@ final class RemotePreviewVideoPlayback {
         view.player = player
         observe(item, token: current)
         rateObserver = player.observe(\.timeControlStatus, options: .new) { player, _ in
-            stream.setPaused(player.timeControlStatus == .paused)
+            stream?.setPaused(player.timeControlStatus == .paused)
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
-        ) { [weak player] _ in
-            player?.seek(to: .zero)
-            player?.play()
+        ) { [weak player, weak self] _ in
+            MainActor.assumeIsolated {
+                guard self?.token == current, self?.player === player else { return }
+                player?.seek(to: .zero)
+                player?.play()
+            }
         }
         player.play()
     }
@@ -92,8 +101,11 @@ final class RemotePreviewVideoPlayback {
     private func observe(_ item: AVPlayerItem?, token current: UUID) {
         statusObserver = item?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async {
-                guard let self, self.token == current, item.status == .failed else { return }
-                self.onError?(item.error?.localizedDescription ?? "The video could not be played.")
+                guard let self, self.token == current else { return }
+                if item.status == .readyToPlay { self.onReady?() }
+                if item.status == .failed {
+                    self.onError?(item.error?.localizedDescription ?? "The video could not be played.")
+                }
             }
         }
     }

@@ -1,6 +1,12 @@
 import Foundation
 
 struct MarkdownPreviewDocument: Sendable {
+    enum Origin: Sendable {
+        case local(URL)
+        case remote(SSHFileTransfer.Source, String)
+    }
+
+    let origin: Origin?
     struct Formula: Sendable {
         let latex: String
         let source: String
@@ -13,14 +19,23 @@ struct MarkdownPreviewDocument: Sendable {
     }
 
     let text: AttributedString
+    let videos: [URL: MarkdownVideoReference]
     private let tokens: FormulaTokens
     var formulas: [String: Formula] { tokens.formulas }
 
-    init(source: String) throws {
+    init(source: String, origin: Origin? = nil) throws {
+        self.origin = origin
         var tokens = FormulaTokens()
         let withDisplay = try Self.extractDisplayFormulas(from: source, tokens: &tokens)
-        let markdown = try Self.extractInlineFormulas(from: withDisplay, tokens: &tokens)
-        text = try AttributedString(markdown: markdown, options: .init(interpretedSyntax: .full))
+        let formulas = try Self.extractInlineFormulas(from: withDisplay, tokens: &tokens)
+        var videos: [URL: MarkdownVideoReference] = [:]
+        let markdown = try MarkdownVideoReference.normalize(formulas, into: &videos)
+        self.videos = videos
+        try Task.checkCancellation()
+        let positioned = (markdown.utf8.contains(UInt8(ascii: "!")) && markdown.contains("![")) ||
+            (markdown.utf8.contains(UInt8(ascii: "<")) && markdown.contains("<img"))
+        text = try AttributedString(markdown: markdown, options: .init(
+            interpretedSyntax: .full, appliesSourcePositionAttributes: positioned))
         self.tokens = tokens
     }
 

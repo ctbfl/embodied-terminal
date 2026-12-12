@@ -6,6 +6,7 @@ import Quartz
 final class MediaPreviewPanel: NSPanel {
     struct RemoteCopy {
         let filename: String
+        let isAudio: Bool
         let save: @Sendable (URL) async throws -> Void
     }
 
@@ -22,6 +23,7 @@ final class MediaPreviewPanel: NSPanel {
     private var remoteCopy: RemoteCopy?
     private var supportsImageZoom = false
     private var imagePreview: RemotePreviewImageView?
+    private var progress: NSProgressIndicator?
     private var anchor = NSPoint.zero
     private var availableFrame = NSRect.zero
 
@@ -95,7 +97,16 @@ final class MediaPreviewPanel: NSPanel {
             body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
         ])
 
-        clickSurface.onClick = { [weak self] in self?.toggleExpanded() }
+        clickSurface.onClick = { [weak self] point in
+            guard let self else { return }
+            let scroll = self.media as? PreviewTextScrollView
+            let play = scroll.flatMap { $0.textView.videoAction(at: $0.textView.convert(point, from: nil)) }
+            self.toggleExpanded()
+            if let play {
+                self.contentView?.layoutSubtreeIfNeeded()
+                play()
+            }
+        }
         body.addSubview(clickSurface)
         fillBody(with: clickSurface)
         updateControls()
@@ -116,6 +127,33 @@ final class MediaPreviewPanel: NSPanel {
         orderFrontRegardless()
     }
 
+    var isLoading: Bool { progress != nil }
+
+    func showLoading() {
+        let placeholder = NSView()
+        show(placeholder, expandable: false)
+        showSpinner(in: placeholder, centered: true)
+    }
+
+    private func showSpinner(in view: NSView, centered: Bool) {
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = centered ? .regular : .small
+        spinner.isIndeterminate = true
+        spinner.setAccessibilityLabel("Loading preview")
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(spinner)
+        NSLayoutConstraint.activate(centered ? [
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ] : [
+            spinner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            spinner.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+        ])
+        spinner.startAnimation(nil)
+        progress = spinner
+    }
+
     func showMessage(_ message: String) {
         let placeholder = NSView()
         let label = NSTextField(wrappingLabelWithString: message)
@@ -133,11 +171,24 @@ final class MediaPreviewPanel: NSPanel {
         show(placeholder, expandable: false)
     }
 
+    func showFirstPage(_ image: CGImage) {
+        let view = NSImageView()
+        view.imageScaling = .scaleProportionallyDown
+        view.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        view.toolTip = "First page · Downloading full PDF…"
+        show(view, expandable: false)
+        showSpinner(in: view, centered: false)
+    }
+
     func showMedia(_ view: NSView, file: URL? = nil, supportsImageZoom: Bool = false, remoteCopy: RemoteCopy? = nil) {
         show(view, expandable: true, file: file, supportsImageZoom: supportsImageZoom, remoteCopy: remoteCopy)
     }
 
     func clearMedia() {
+        (media as? PreviewTextScrollView)?.stopVideo()
+        (media as? CompactImageView)?.cancel()
+        progress?.stopAnimation(nil)
+        progress = nil
         (body.subviews.first { $0 is QLPreviewView } as? QLPreviewView)?.close()
         for view in body.subviews where view !== clickSurface { view.removeFromSuperview() }
         media = nil
@@ -151,6 +202,7 @@ final class MediaPreviewPanel: NSPanel {
     @objc func toggleExpanded() {
         guard media != nil else { return }
         expanded.toggle()
+        if !expanded { (media as? PreviewTextScrollView)?.markdownVideo?.playback?.pause() }
         resizeForMode()
         updateControls()
         updateImagePreview()
@@ -199,7 +251,7 @@ final class MediaPreviewPanel: NSPanel {
         downloadButton.isHidden = !expanded || (mediaFile == nil && remoteCopy == nil)
         clickSurface.isHidden = expanded || media == nil
         (media as? CodePreviewView)?.setExpanded(expanded)
-        (media as? AVPlayerView)?.controlsStyle = expanded ? .floating : .none
+        (media as? AVPlayerView)?.controlsStyle = remoteCopy?.isAudio == true ? .inline : (expanded ? .floating : .none)
     }
 
     private func updateImagePreview() {
@@ -213,6 +265,10 @@ final class MediaPreviewPanel: NSPanel {
         body.addSubview(image, positioned: .below, relativeTo: clickSurface)
         fillBody(with: image)
         media?.isHidden = true
+        if let compact = media as? CompactImageView {
+            compact.display(in: image)
+            return
+        }
         image.load(mediaFile) { [weak self, weak image] loaded in
             guard !loaded, let self, let image, self.imagePreview === image else { return }
             image.removeFromSuperview()
@@ -339,10 +395,10 @@ final class MediaPreviewPanel: NSPanel {
 
     /// Keep compact-media clicks separate from expanded playback controls.
     private final class ExpandSurface: NSView {
-        var onClick: (() -> Void)?
+        var onClick: ((CGPoint) -> Void)?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { onClick?() }
+        override func mouseDown(with event: NSEvent) { onClick?(event.locationInWindow) }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     }
 }

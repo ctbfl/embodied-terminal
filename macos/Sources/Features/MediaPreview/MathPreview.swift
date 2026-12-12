@@ -37,6 +37,9 @@ enum MathPreview {
     }
 
     static func clipboardBody(from text: String) -> String? {
+        // Most clipboard changes are unrelated to math. Avoid trimming a large
+        // source file or log twice on the main thread before rejecting it.
+        guard let first = text.first(where: { !$0.isWhitespace }), first == "$" || first == "\\" else { return nil }
         if let body = displayBody(from: text) { return body }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("$"), let range = inlineRanges(in: trimmed[...]).first,

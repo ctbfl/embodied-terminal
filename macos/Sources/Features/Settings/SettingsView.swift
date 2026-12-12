@@ -37,6 +37,10 @@ struct SettingsView: View {
                 Text("Preview copied local files and paths from the current terminal pane.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Toggle("Automatically load web images in Markdown", isOn: $remotePreview.automaticallyLoadWebImages)
+                Text("When enabled, opening a preview contacts the websites that host its images.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(6)
         }

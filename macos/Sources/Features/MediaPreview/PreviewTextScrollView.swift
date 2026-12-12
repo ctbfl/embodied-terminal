@@ -1,10 +1,14 @@
 import AppKit
 
 @MainActor
-final class PreviewTextScrollView: NSScrollView {
+final class PreviewTextScrollView: NSScrollView, NSTextViewDelegate {
     // Native Markdown tables and block backgrounds use TextKit 1.
-    let textView = NSTextView(usingTextLayoutManager: false)
+    let textView = PreviewTextView(usingTextLayoutManager: false)
     var didScroll: (() -> Void)?
+    var layoutTask: Task<Void, Never>?
+    var markdownImages: MarkdownImageLoader?
+    var markdownOrigin: MarkdownPreviewDocument.Origin?
+    private(set) var markdownVideo: MarkdownVideo?
     private var highlightTask: Task<Void, Never>?
 
     init(textInset: CGSize) {
@@ -31,20 +35,66 @@ final class PreviewTextScrollView: NSScrollView {
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
         didScroll?()
+        markdownVideo?.checkVisibility()
+    }
+
+    override func layout() {
+        super.layout()
+        markdownVideo?.reposition()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { stopVideo() }
+    }
+
+    func stopVideo() {
+        markdownVideo?.stop()
+        markdownVideo = nil
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if markdownImages?.handleLink(link) == true { return true }
+        guard let url = link as? URL, MarkdownVideoReference.isMP4(url),
+              let source = MarkdownMediaSource.resolve(url, in: markdownOrigin),
+              let storage = textView.textStorage, charIndex >= 0, charIndex < storage.length else { return false }
+        var range = NSRange()
+        guard storage.attribute(.link, at: charIndex, effectiveRange: &range) as? URL == url else { return false }
+        let clip = MarkdownVideoAttachment(source: source, name: url.lastPathComponent)
+        let item = NSMutableAttributedString(attachment: clip)
+        var style = storage.attributes(at: charIndex, effectiveRange: nil)
+        style.removeValue(forKey: .link)
+        item.addAttributes(style, range: NSRange(location: 0, length: 1))
+        stopVideo()
+        textView.layoutManager?.allowsNonContiguousLayout = false
+        storage.replaceCharacters(in: range, with: item)
+        markdownImages?.didReplace(range)
+        play(clip, at: range.location)
+        return true
+    }
+
+    func play(_ clip: MarkdownVideoAttachment, at index: Int) {
+        stopVideo()
+        if clip.failed { clip.setFailed(false) }
+        let video = MarkdownVideo(text: textView, clip: clip, index: index)
+        markdownVideo = video
+        textView.scrollRangeToVisible(NSRange(location: index, length: 1))
+        video.play()
     }
 
     func highlight(_ blocks: [CodeSyntaxHighlighter.Block]) {
         highlightTask?.cancel()
         guard !blocks.isEmpty else { return }
-        highlightTask = Task { [weak textView] in
+        highlightTask = Task { [weak textView, weak markdownImages] in
             for block in blocks {
                 guard !Task.isCancelled, textView != nil else { return }
                 let tints = await CodeSyntaxHighlighter.tints(for: block.source, language: block.language)
                 guard !Task.isCancelled, let storage = textView?.textStorage else { return }
                 guard !tints.isEmpty else { continue }
+                let start = markdownImages?.currentOffset(block.location) ?? block.location
                 storage.beginEditing()
                 for tint in tints {
-                    let range = NSRange(location: block.location + tint.range.location, length: tint.range.length)
+                    let range = NSRange(location: start + tint.range.location, length: tint.range.length)
                     storage.addAttribute(.foregroundColor, value: tint.color, range: range)
                 }
                 storage.endEditing()
@@ -52,7 +102,39 @@ final class PreviewTextScrollView: NSScrollView {
         }
     }
 
-    deinit { highlightTask?.cancel() }
+    deinit {
+        layoutTask?.cancel()
+        highlightTask?.cancel()
+    }
+}
+
+final class PreviewTextView: NSTextView {
+    // Capture the target before expanding the panel changes the glyph positions.
+    func videoAction(at location: CGPoint) -> (() -> Void)? {
+        guard let scroll = enclosingScrollView as? PreviewTextScrollView, scroll.markdownImages != nil,
+              let layout = layoutManager, let container = textContainer, let storage = textStorage,
+              storage.length > 0 else { return nil }
+        let point = CGPoint(x: location.x - textContainerOrigin.x, y: location.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: point, in: container)
+        guard glyph < layout.numberOfGlyphs else { return nil }
+        let index = layout.characterIndexForGlyph(at: glyph)
+        guard index < storage.length,
+              layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(point) else { return nil }
+        if let clip = storage.attribute(.attachment, at: index, effectiveRange: nil) as? MarkdownVideoAttachment {
+            return { scroll.play(clip, at: index) }
+        }
+        guard let url = storage.attribute(.link, at: index, effectiveRange: nil) as? URL,
+              MarkdownVideoReference.isMP4(url) else { return nil }
+        return { _ = scroll.textView(self, clickedOnLink: url, at: index) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let play = videoAction(at: convert(event.locationInWindow, from: nil)) {
+            play()
+            return
+        }
+        super.mouseDown(with: event)
+    }
 }
 
 @MainActor

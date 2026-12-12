@@ -9,6 +9,9 @@ final class RemotePreviewImageView: NSView {
     private let zoomLabel = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "Loading original image…")
     private var pixels: CGSize = .zero
+    private var currentFile: URL?
+    private var upgrading = false
+    private(set) var decodedEdge = 0
     private var previousViewport: CGSize = .zero
     private var previousBacking: CGFloat = 1
     private var fitsWindow = true
@@ -74,18 +77,44 @@ final class RemotePreviewImageView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func load(_ url: URL, completion: @escaping (Bool) -> Void) {
+    func show(_ image: CGImage, pixels: CGSize, file: URL?) {
+        currentFile = file
+        upgrading = false
+        self.pixels = pixels
+        decodedEdge = max(image.width, image.height)
+        canvas.animates = false
+        canvas.image = NSImage(cgImage: image, size: pixels)
+        status.stringValue = "Pinch or ⌘-scroll to zoom · Drag to pan"
+        fitToWindow()
+    }
+
+    /// Keep the current zoom level and pan position when refinement completes.
+    func updateDetail(_ image: CGImage, file: URL) {
+        currentFile = file
+        if max(image.width, image.height) > decodedEdge {
+            decodedEdge = max(image.width, image.height)
+            canvas.image = NSImage(cgImage: image, size: pixels)
+        }
+        loadOriginalIfNeeded()
+    }
+
+    func load(_ url: URL, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        currentFile = url
+        upgrading = false
+        let edge = max(1200, Int(ceil(max(viewport.width, viewport.height) * backing)))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let image = Self.decode(url)
+            guard self != nil else { return }
+            let image = Self.decode(url, maxEdge: edge)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.currentFile == url else { return }
                 switch image {
-                case .still(let frame):
-                    self.pixels = CGSize(width: frame.width, height: frame.height)
-                    self.canvas.animates = false
-                    self.canvas.image = NSImage(cgImage: frame, size: self.pixels)
+                case .still(let frame, let dimensions):
+                    self.show(frame, pixels: dimensions, file: url)
+                    completion(true)
+                    return
                 case .animated(let data, let size):
                     self.pixels = size
+                    self.decodedEdge = Int(max(size.width, size.height))
                     self.canvas.image = NSImage(data: data)
                     self.canvas.animates = true
                 case nil:
@@ -159,10 +188,31 @@ final class RemotePreviewImageView: NSView {
         document.setFrameSize(CGSize(width: max(viewport.width, frame.width),
                                      height: max(viewport.height, frame.height)))
         canvas.frame = frame
+        loadOriginalIfNeeded()
         pan(to: CGPoint(x: frame.minX + point.x * frame.width - anchor.x,
                        y: frame.minY + point.y * frame.height - anchor.y))
         zoomLabel.stringValue = scale < 0.1 ? String(format: "%.1f%%", scale * 100) : "\(Int((scale * 100).rounded()))%"
         window?.invalidateCursorRects(for: document)
+    }
+
+    // Geometry always uses source pixels. Replace the fitted bitmap in place
+    // when zoom needs more detail so the point under the cursor stays fixed.
+    private func loadOriginalIfNeeded() {
+        let edge = max(pixels.width, pixels.height)
+        guard !upgrading, CGFloat(decodedEdge) < edge, scale * edge > CGFloat(decodedEdge) + 1,
+              let url = currentFile else { return }
+        upgrading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard self != nil else { return }
+            let original = Self.decode(url, maxEdge: Int(edge))
+            DispatchQueue.main.async {
+                guard let self, self.currentFile == url else { return }
+                self.upgrading = false
+                guard case let .still(image, size) = original, size == self.pixels else { return }
+                self.decodedEdge = max(image.width, image.height)
+                self.canvas.image = NSImage(cgImage: image, size: size)
+            }
+        }
     }
 
     func pan(to point: CGPoint) {
@@ -255,26 +305,18 @@ final class RemotePreviewImageView: NSView {
     }
 
     private enum DecodedImage {
-        case still(CGImage)
+        case still(CGImage, CGSize)
         case animated(Data, CGSize)
     }
 
-    nonisolated private static func decode(_ url: URL) -> DecodedImage? {
+    nonisolated private static func decode(_ url: URL, maxEdge: Int) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else { return nil }
+              let dimensions = CompactImage.dimensions(of: source) else { return nil }
         if url.pathExtension.lowercased() == "gif", CGImageSourceGetCount(source) > 1,
            let data = try? Data(contentsOf: url) {
-            return .animated(data, CGSize(width: width, height: height))
+            return .animated(data, dimensions)
         }
-        // ImageIO applies EXIF orientation while keeping the full source size.
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-        ] as CFDictionary).map(DecodedImage.still)
+        return CompactImage.decode(source, pixels: dimensions, maxEdge: maxEdge).map { .still($0, dimensions) }
     }
 }
 
