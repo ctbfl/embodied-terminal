@@ -43,7 +43,7 @@
 
 Markdown 预览会从文档所在的机器加载图片。例如 `![曲线](figures/plot.png)` 会从 Markdown 文件所在目录查找，在 SSH 窗格中也一样。也支持引用式图片、内嵌的 Base64 图片和独立的 `<img src="…">` 标签。
 
-macOS 上，HTTP 和 HTTPS 图片默认在展开预览并点击 **Load image** 后加载。在 **Settings → Media Preview** 中开启 **Automatically load web images in Markdown** 后，每次预览都会由你的 Mac 自动向图片所在网站发出请求。
+HTTP 和 HTTPS 图片默认在点击 **Load image** 后加载。要自动加载，请开启 **Automatically load web images in Markdown**。在 macOS 上打开 **Settings → Media Preview**，在 Linux 上右键单击终端窗格，选择 **Preview Settings…**。开启后，你的电脑会自动向图片所在网站发出请求。
 
 用 `![回放](./videos/run.mp4)` 嵌入视频，或用 `[![回放](cover.png)](./videos/run.mp4)` 指定封面。也支持 HTML 的 `<video src="…">` 和 `<video><source src="…"></video>`。普通的 `[播放链接](./videos/run.mp4)` 在点击前保留文字形式。
 

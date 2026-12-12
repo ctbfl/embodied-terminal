@@ -265,19 +265,61 @@ static GBytes *http_image(const char *url, GCancellable *stop, GError **error) {
     }
     return g_byte_array_free_to_bytes(g_steal_pointer(&buffer));
 }
-GdkTexture *picture_load(const char *source, const char *directory, const Session *session, int width,
-                         int height, GCancellable *stop, GError **error) {
+gboolean web_source(const char *source) {
+    return !g_ascii_strncasecmp(source, "https://", 8) || !g_ascii_strncasecmp(source, "http://", 7);
+}
+
+// Resolve once on the parser thread. Even an absolute file: URI belongs
+// to the document's host, never to the directory used for a download.
+char *media_source(const char *source, const char *directory, gboolean remote) {
+    if (!source || !*source) return NULL;
+    if (!g_ascii_strncasecmp(source, "data:image/", 11)) return g_strdup(source);
+    if (strlen(source) > 4096) return NULL;
+    if (web_source(source)) {
+        g_autoptr(GUri) url = g_uri_parse(source, G_URI_FLAGS_ENCODED, NULL);
+        if (!url || !g_uri_get_host(url) || !*g_uri_get_host(url) || g_uri_get_userinfo(url))
+            return NULL;
+        return g_uri_to_string_partial(url, G_URI_HIDE_FRAGMENT);
+    }
+    if (!directory) return NULL;
+    g_autofree char *raw = g_strndup(source, strcspn(source, "?#"));
+    g_autofree char *path = NULL;
+    if (g_uri_peek_scheme(raw))
+        path = file_url(raw, FALSE);
+    else
+        path = g_uri_unescape_string(raw, NULL);
+    if (!valid_path(path) || g_str_has_prefix(path, "//") || g_str_has_suffix(path, "/"))
+        return NULL;
+    if (*path == '/') return g_steal_pointer(&path);
+    gboolean home = g_str_has_prefix(path, "~/");
+    if (home && remote) return g_steal_pointer(&path);
+    g_autofree char *joined = home ? g_build_filename(g_get_home_dir(), path + 2, NULL)
+                                   : g_build_filename(directory, path, NULL);
+    if (*joined != '/' || !valid_path(joined)) return NULL;
+    return g_steal_pointer(&joined);
+}
+
+GdkTexture *picture_load(const char *source, const Session *session, int width, int height,
+                         GCancellable *stop, GError **error) {
     g_autoptr(GBytes) bytes = NULL;
-    if (!g_ascii_strncasecmp(source, "https://", 8) || !g_ascii_strncasecmp(source, "http://", 7))
+    if (web_source(source))
         bytes = http_image(source, stop, error);
-    else {
-        if (!directory || g_uri_peek_scheme(source) || g_str_has_prefix(source, "//"))
-            return invalid(error, "Unsupported image location");
-        g_autofree char *plain = g_uri_unescape_segment(source, source + strcspn(source, "?#"), NULL);
-        if (!valid_path(plain)) return invalid(error, "Invalid image path");
-        g_autofree char *path =
-            g_path_is_absolute(plain) ? g_strdup(plain) : g_build_filename(directory, plain, NULL);
-        bytes = read_file(path, session, 32 * 1024 * 1024, FALSE, NULL, stop, error);
+    else if (!g_ascii_strncasecmp(source, "data:image/", 11)) {
+        const char *comma = strchr(source, ',');
+        if (!comma || comma - source <= 18 || g_ascii_strncasecmp(comma - 7, ";base64", 7))
+            return invalid(error, "Expected a base64 image");
+        const char *data = comma + 1;
+        gsize len = strlen(data);
+        if (!len || len % 4 || len > 4 * 1024 * 1024)
+            return invalid(error, "Invalid embedded image length");
+        gsize pad = (data[len - 1] == '=') + (data[len - 2] == '=');
+        for (gsize i = 0; i < len - pad; i++)
+            if (!g_ascii_isalnum(data[i]) && data[i] != '+' && data[i] != '/')
+                return invalid(error, "Invalid base64 image");
+        guint8 *decoded = g_base64_decode(data, &len);
+        bytes = g_bytes_new_take(decoded, len);
+    } else {
+        bytes = read_file(source, session, 32 * 1024 * 1024, FALSE, NULL, stop, error);
     }
     if (!bytes) return NULL;
     Image img = {0};

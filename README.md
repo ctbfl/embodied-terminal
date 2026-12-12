@@ -43,7 +43,7 @@ Expand an image to zoom and pan over the original pixels. You can save a copy of
 
 Markdown previews show images from the same machine as the document. A relative path like `![Plot](figures/plot.png)` starts in the Markdown file’s directory, including when you open it over SSH. Reference links, embedded base64 images and standalone `<img src="…">` tags also work.
 
-On macOS, to fetch an HTTP or HTTPS image, expand the preview and click **Load image**. To load web images whenever a document opens, enable **Settings → Media Preview → Automatically load web images in Markdown**. This lets image hosts receive requests from your Mac.
+Web images stay unloaded until you click **Load image**. To load them automatically, enable **Automatically load web images in Markdown** in **Settings → Media Preview** on macOS or right-click a Linux terminal pane and choose **Preview Settings…**. This allows image hosts to receive requests from your computer.
 
 Use `![Rollout](./videos/run.mp4)` to embed an MP4 or `[![Rollout](cover.png)](./videos/run.mp4)` to supply a poster. HTML `<video src="…">` and `<video><source src="…"></video>` work too. A regular `[link](./videos/run.mp4)` stays a link until you click it.
 

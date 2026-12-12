@@ -20,7 +20,9 @@ void image_clear(Image *image);
 gboolean image_decode(Image *image, GBytes *bytes, int w, int h, GCancellable *stop, GError **error);
 GBytes *read_file(const char *path, const Session *session, gsize limit, gboolean partial,
                   gboolean *truncated, GCancellable *stop, GError **error);
-GdkTexture *picture_load(const char *source, const char *directory, const Session *session, int width,
+char *media_source(const char *source, const char *directory, gboolean remote);
+gboolean web_source(const char *source);
+GdkTexture *picture_load(const char *source, const Session *session, int width,
                          int height, GCancellable *stop, GError **error);
 
 typedef struct Playback Playback;

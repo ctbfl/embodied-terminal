@@ -92,7 +92,7 @@ static void fit_picture(InlinePicture *pic, int width) {
     gdk_paintable_invalidate_size(GDK_PAINTABLE(pic));
 }
 
-typedef struct {
+typedef struct Range {
     Style style;
     int start, end;
     guint level;
@@ -100,9 +100,10 @@ typedef struct {
     GdkTexture *image;
     PangoTabArray *tabs;
     int table_width;
-    GtkWidget *scroll;
+    GtkWidget *scroll, *load_button;
     GtkTextMark *mark;
-    gboolean done, ready, loading;
+    gboolean done, ready, loading, manual;
+    struct Range *cached;
     InlinePicture *picture;
     guint64 seen;
 } Range;
@@ -132,7 +133,9 @@ typedef struct {
     GPtrArray *deferred;
     GQueue resident;
     guint64 pass;
-    GHashTable *languages, *resources;
+    GHashTable *languages;
+    gboolean web_images;
+    guint embedded_bytes;
     char *directory;
     Session *session;
 } Document;
@@ -149,7 +152,6 @@ static void free_document(gpointer data) {
     g_clear_pointer(&doc->deferred, g_ptr_array_unref);
     g_queue_clear(&doc->resident);
     g_clear_pointer(&doc->languages, g_hash_table_unref);
-    g_clear_pointer(&doc->resources, g_hash_table_unref);
     g_free(doc->directory);
     if (doc->session) {
         session_clear(doc->session);
@@ -178,7 +180,15 @@ static void newline(Document *d) {
 static int begin(Document *d, Style style, const MD_ATTRIBUTE *detail) {
     if (d->depth == G_N_ELEMENTS(d->stack) || d->ranges->len >= 32768) return 1;
     Range r = {.style = style, .start = d->chars};
-    if (detail && detail->size && detail->size <= 4096) r.detail = g_strndup(detail->text, detail->size);
+    if (detail && detail->size) {
+        if (detail->size <= 4096)
+            r.detail = g_strndup(detail->text, detail->size);
+        else if (style == PICTURE && detail->size <= 4 * 1024 * 1024 - d->embedded_bytes &&
+                 !g_ascii_strncasecmp(detail->text, "data:image/", 11)) {
+            d->embedded_bytes += detail->size;
+            r.detail = g_strndup(detail->text, detail->size);
+        }
+    }
     d->stack[d->depth++] = d->ranges->len;
     g_array_append_val(d->ranges, r);
     return 0;
@@ -512,12 +522,48 @@ static int leave_span(MD_SPANTYPE type, void *detail, void *data) {
     return 0;
 }
 
+// MD4C supplies complete inline tags outside code spans and fences. Only
+// recognize the attributes of supported media, never interpret other HTML.
+static char *attribute(const char *tag, gsize size, const char *name) {
+    static GRegex *attrs;
+    if (g_once_init_enter_pointer(&attrs)) {
+        GRegex *pattern = g_regex_new("\\s+([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+                                      G_REGEX_OPTIMIZE, 0, NULL);
+        g_once_init_leave_pointer(&attrs, pattern);
+    }
+    g_autoptr(GMatchInfo) match = NULL;
+    g_regex_match_full(attrs, tag, size, 0, 0, &match, NULL);
+    while (g_match_info_matches(match)) {
+        g_autofree char *key = g_match_info_fetch(match, 1);
+        if (!g_ascii_strcasecmp(key, name)) {
+            g_autofree char *value = g_match_info_fetch(match, g_match_info_get_match_count(match) - 1);
+            if (!value || !*value) return NULL;
+            g_autoptr(GString) result = g_string_new(value);
+            g_string_replace(result, "&amp;", "&", 0);
+            return g_string_free(g_steal_pointer(&result), FALSE);
+        }
+        g_match_info_next(match, NULL);
+    }
+    return NULL;
+}
+
 static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
     Document *d = data;
     if (g_cancellable_is_cancelled(d->cancel)) return 1;
     if (d->in_image) {
         append(d, s, size);
         return 0;
+    }
+    if (type == MD_TEXT_HTML && size > 5 && size <= 8192 && !g_ascii_strncasecmp(s, "<img", 4) &&
+        g_ascii_isspace(s[4])) {
+        g_autofree char *src = attribute(s, size, "src");
+        if (src) {
+            g_autofree char *alt = attribute(s, size, "alt");
+            if (begin(d, PICTURE, NULL)) return 1;
+            append(d, alt ? alt : "▧", -1);
+            end(d)->detail = g_steal_pointer(&src);
+            return 0;
+        }
     }
     // MD4C reports escaped punctuation as a separate character from the
     // input. Recognize \[...\] in ordinary text only, never inside code.
@@ -552,6 +598,36 @@ static int text(MD_TEXTTYPE type, const char *s, MD_SIZE size, void *data) {
     return 0;
 }
 
+// The range array is now stable. Intern sources off the GTK thread so
+// repeated references (including large data URIs) cost no work on scroll.
+static void index_resources(Document *d) {
+    g_autoptr(GHashTable) resources = g_hash_table_new(g_str_hash, g_str_equal);
+    guint images = 0, unique = 0;
+    for (guint i = 0; i < d->ranges->len; i++) {
+        Range *r = &g_array_index(d->ranges, Range, i);
+        if (r->style != PICTURE && r->style != MATH) continue;
+        if (!r->detail) continue;
+        if (r->style == PICTURE) {
+            g_autofree char *raw = g_steal_pointer(&r->detail);
+            if (++images > 256) continue;
+            r->detail = media_source(raw, d->directory, d->session != NULL);
+            if (!r->detail) continue;
+        }
+        r->cached = g_hash_table_lookup(resources, r->detail);
+        if (r->cached) {
+            g_clear_pointer(&r->detail, g_free);
+            continue;
+        }
+        if (r->style == PICTURE && ++unique > 64) {
+            g_clear_pointer(&r->detail, g_free);
+            continue;
+        }
+        r->cached = r;
+        r->manual = !d->web_images && web_source(r->detail);
+        g_hash_table_insert(resources, r->detail, r);
+    }
+}
+
 static void parse(GTask *task, gpointer source, gpointer data, GCancellable *cancel) {
     Document *d = data;
     if (g_task_return_error_if_cancelled(task)) return;
@@ -574,7 +650,7 @@ static void parse(GTask *task, gpointer source, gpointer data, GCancellable *can
         }
     }
     const MD_PARSER parser = {
-        .flags = MD_FLAG_NOHTML | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_LATEXMATHSPANS,
+        .flags = MD_FLAG_NOHTMLBLOCKS | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_LATEXMATHSPANS,
         .enter_block = enter_block,
         .leave_block = leave_block,
         .enter_span = enter_span,
@@ -582,6 +658,7 @@ static void parse(GTask *task, gpointer source, gpointer data, GCancellable *can
         .text = text,
     };
     int rc = d->formula ? equation(d, d->input) : md_parse(d->input, strlen(d->input), &parser, d);
+    if (!rc && !d->formula) index_resources(d);
     g_clear_object(&d->measure);
     g_clear_pointer(&d->input, g_free);
     g_string_free(d->math, TRUE);
@@ -671,7 +748,7 @@ static void decode(GTask *task, gpointer source, gpointer data, GCancellable *ca
     g_autoptr(GError) error = NULL;
     GdkTexture *texture =
         r->style == MATH ? typeset(d, r->detail)
-                         : picture_load(r->detail, d->directory, d->session, 1200, 900, cancel, &error);
+                         : picture_load(r->detail, d->session, 1200, 900, cancel, &error);
     if (error)
         g_task_return_error(task, g_steal_pointer(&error));
     else
@@ -719,7 +796,14 @@ static void decoded(GObject *source, GAsyncResult *result, gpointer data) {
         g_queue_push_tail(&d->resident, r);
         gdk_paintable_invalidate_contents(GDK_PAINTABLE(r->picture));
     }
-    if (error) g_debug("Markdown image: %s", error->message);
+    if (error) {
+        g_debug("Markdown image: %s", error->message);
+        if (!d->web_images && web_source(r->detail)) {
+            r->manual = TRUE;
+            schedule((EmbodiedDocument *)view);
+            return;
+        }
+    }
     r->ready = TRUE;
     schedule((EmbodiedDocument *)view);
 }
@@ -801,6 +885,25 @@ static void inline_table(GtkTextBuffer *buffer, Range *r, GtkTextIter *anchor) {
     r->scroll = NULL;
 }
 
+static void load_image(GtkButton *button, EmbodiedDocument *self) {
+    Range *cached = g_object_get_data(G_OBJECT(button), "resource");
+    cached->manual = FALSE;
+    gtk_button_set_label(button, "Loading…");
+    gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+    schedule(self);
+}
+
+static void insert_widget(GtkTextView *view, Range *r, GtkTextIter *end, GtkWidget *widget) {
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkTextChildAnchor *anchor = gtk_text_buffer_create_child_anchor(buffer, end);
+    GtkTextIter a, b;
+    gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
+    gtk_text_buffer_get_iter_at_child_anchor(buffer, &b, anchor);
+    gtk_text_buffer_delete(buffer, &a, &b);
+    gtk_text_view_add_child_at_anchor(view, widget, anchor);
+    r->done = TRUE;
+}
+
 static gboolean visible_work(gpointer data) {
     EmbodiedDocument *self = data;
     self->idle = 0;
@@ -866,12 +969,22 @@ static gboolean visible_work(gpointer data) {
             r->done = highlighted = TRUE;
             continue;
         }
-        if (!d->resources) d->resources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-        g_autofree char *key = g_strconcat(r->style == MATH ? "m" : "p", r->detail, NULL);
-        Range *cached = g_hash_table_lookup(d->resources, key);
-        if (!cached) {
-            g_hash_table_insert(d->resources, g_steal_pointer(&key), r);
-            cached = r;
+        Range *cached = r->cached;
+        if (cached->manual) {
+            if (r->load_button && !gtk_widget_get_sensitive(r->load_button)) {
+                gtk_button_set_label(GTK_BUTTON(r->load_button), "Retry image");
+                gtk_widget_set_sensitive(r->load_button, TRUE);
+            }
+            if (!r->done) {
+                GtkWidget *button = r->load_button = gtk_button_new_with_label("Load image");
+                gtk_widget_set_tooltip_text(button, cached->detail);
+                g_object_set_data(G_OBJECT(button), "resource", cached);
+                g_signal_connect_object(button, "clicked", G_CALLBACK(load_image), self, 0);
+                insert_widget(view, r, &b, button);
+                schedule(self);
+                break;
+            }
+            continue;
         }
         cached->seen = d->pass;
         if (!cached->ready) {
@@ -883,17 +996,19 @@ static gboolean visible_work(gpointer data) {
             g_task_run_in_thread(task, decode);
         } else {
             if (cached->picture) fit_picture(cached->picture, width);
-            if (r->done) continue;
+            if (r->done && !r->load_button) continue;
+            int length = r->done ? 1 : r->end - r->start;
             r->done = TRUE;
             if (cached->image || cached->picture) {
                 g_autoptr(GdkPaintable) paint = cached->image
                                                     ? fit(cached->image, width)
                                                     : GDK_PAINTABLE(g_object_ref(cached->picture));
+                r->load_button = NULL;
                 // Insert first so adjacent marks remain on the correct side.
                 gtk_text_buffer_insert_paintable(buffer, &b, paint);
                 gtk_text_buffer_get_iter_at_mark(buffer, &a, r->mark);
                 b = a;
-                gtk_text_iter_forward_chars(&b, r->end - r->start);
+                gtk_text_iter_forward_chars(&b, length);
                 gtk_text_buffer_delete(buffer, &a, &b);
                 // Insertion invalidates all iters and may change the visible region.
                 schedule(self);
@@ -1089,7 +1204,7 @@ static void display(GObject *source, GAsyncResult *result, gpointer data) {
         case MATH:
         case PICTURE:
         case CODE_BLOCK:
-            if (r->detail && (r->style != CODE_BLOCK || r->end - r->start <= 32768)) {
+            if (r->cached || (r->style == CODE_BLOCK && r->detail && r->end - r->start <= 32768)) {
                 if (!d->deferred) d->deferred = g_ptr_array_new();
                 r->mark = gtk_text_buffer_create_mark(buffer, NULL, &a, FALSE);
                 g_ptr_array_add(d->deferred, r);
@@ -1179,6 +1294,7 @@ static void set_source(GObject *object, guint id, const GValue *value, GParamSpe
     d->directory = g_steal_pointer(&self->directory);
     d->input = g_strdup(input);
     if (id == PROP_MARKDOWN) {
+        d->web_images = rules_web_images();
         PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(self));
         d->font = pango_font_description_copy(pango_context_get_font_description(context));
         pango_font_description_set_family(d->font, READER_FONT);

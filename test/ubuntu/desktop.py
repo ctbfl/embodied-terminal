@@ -429,19 +429,27 @@ def exercise(out, fixture):
         click(0)
         copy(gallery.as_uri())
         shown(gallery.name)
-        wait(lambda: requests, "automatic HTTP image")
+        shown("Load image")
+        assert not requests, requests
         button("Expand preview")
         shown("Shrink preview")
         reader = window_id(gallery.name)
+        xdo("windowfocus", "--sync", reader)
+        button("Load image", reader)
+        wait(lambda: requests, "user-requested HTTP image")
+        wait(lambda: not find("Load image"), "image replaces both buttons")
         focus_article(reader)
         assert requests == ["/top.png"], requests
         xdo("key", "ctrl+End")
+        shown("Load image")
+        assert requests == ["/top.png"], requests
+        button("Load image", reader)
         wait(lambda: "/end.png" in requests, "image near the end of the document")
         assert requests == ["/top.png", "/end.png"], requests
         xdo("key", "Escape")
         wait(lambda: not find("Shrink preview"), "close picture gallery")
         xdo("windowfocus", "--sync", window)
-    print("Verified automatic HTTP images, deduplication and deferred requests")
+    print("Verified opt-in HTTP images, deduplication and deferred requests")
 
     click(0)
     xdo("key", "ctrl+F3")

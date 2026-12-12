@@ -14,8 +14,10 @@ int main(void) {
     GtkSourceLanguageManager *manager = gtk_source_language_manager_get_default();
     gtk_source_language_manager_prepend_search_path(manager, "src/apprt/gtk/embodied");
     g_assert_true(rules_automatic());
-    g_assert_true(save_settings(NULL, NULL, HIDDEN, FALSE));
+    g_assert_true(save_settings(NULL, NULL, HIDDEN, "automatic", FALSE));
     g_assert_false(rules_automatic());
+    g_assert_false(rules_web_images());
+    g_assert_true(save_settings(NULL, NULL, HIDDEN, "web-images", TRUE));
     GHashTableIter iter;
     gpointer key, value;
     g_hash_table_iter_init(&iter, defaults);
@@ -29,15 +31,16 @@ int main(void) {
         Kind options[3];
         guint n = choices(key, options);
         for (guint i = 0; i < n; i++) {
-            g_assert_true(save_settings(NULL, key, options[i], FALSE));
+            g_assert_true(save_settings(NULL, key, options[i], NULL, FALSE));
             g_assert_cmpint(rules_kind(path), ==, options[i]);
         }
     }
-    g_assert_true(save_settings(NULL, "abc", TEXT, FALSE));
+    g_assert_true(save_settings(NULL, "abc", TEXT, NULL, FALSE));
     g_clear_pointer(&defaults, g_hash_table_unref);
     g_clear_pointer(&settings, json_object_unref);
     g_clear_pointer(&filename, g_free);
     g_assert_cmpint(rules_kind("a.abc"), ==, TEXT);
+    g_assert_true(rules_web_images());
     g_assert_cmpint(rules_kind("README"), ==, TEXT);
     g_assert_false(rules_automatic());
     const char *bad[] = {"..abc", "", "x/y", "x y", "+", "123456789012345678901234567890123"};

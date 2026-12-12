@@ -79,6 +79,8 @@ static void init_rules(void) {
     }
     filename = g_build_filename(g_get_user_config_dir(), "embodied-terminal", "preview.json", NULL);
     settings = json_object_new();
+    json_object_set_boolean_member(settings, "automatic", TRUE);
+    json_object_set_boolean_member(settings, "web-images", FALSE);
     overrides = json_object_new();
     json_object_set_object_member(settings, "formats", overrides);
     g_autoptr(JsonParser) parser = json_parser_new();
@@ -94,9 +96,12 @@ static void init_rules(void) {
         return;
     }
     JsonObject *obj = json_node_get_object(root);
-    JsonNode *automatic = json_object_get_member(obj, "automatic");
-    if (automatic && json_node_get_value_type(automatic) == G_TYPE_BOOLEAN)
-        json_object_set_boolean_member(settings, "automatic", json_node_get_boolean(automatic));
+    const char *options[] = {"automatic", "web-images"};
+    for (guint i = 0; i < G_N_ELEMENTS(options); i++) {
+        JsonNode *value = json_object_get_member(obj, options[i]);
+        if (value && json_node_get_value_type(value) == G_TYPE_BOOLEAN)
+            json_object_set_boolean_member(settings, options[i], json_node_get_boolean(value));
+    }
     JsonNode *list = json_object_get_member(obj, "formats");
     if (!list || !JSON_NODE_HOLDS_OBJECT(list)) return;
     JsonObjectIter iter;
@@ -109,7 +114,11 @@ static void init_rules(void) {
 }
 gboolean rules_automatic(void) {
     init_rules();
-    return json_object_get_boolean_member_with_default(settings, "automatic", TRUE);
+    return json_object_get_boolean_member(settings, "automatic");
+}
+gboolean rules_web_images(void) {
+    init_rules();
+    return json_object_get_boolean_member(settings, "web-images");
 }
 static Kind default_kind(const char *key) {
     const Format *f = g_hash_table_lookup(defaults, key);
@@ -227,7 +236,8 @@ char *selection(char *s, gboolean *local) {
     return g_strdup(s);
 }
 
-static gboolean save_settings(GtkWidget *widget, const char *key, Kind kind, gboolean automatic) {
+static gboolean save_settings(GtkWidget *widget, const char *key, Kind kind,
+                              const char *option, gboolean active) {
     g_autofree char *dir = g_path_get_dirname(filename);
     g_autoptr(GError) error = NULL;
     if (g_mkdir_with_parents(dir, 0700) < 0)
@@ -236,16 +246,16 @@ static gboolean save_settings(GtkWidget *widget, const char *key, Kind kind, gbo
     json_node_set_object(node, settings);
     g_autofree char *old =
         key ? g_strdup(json_object_get_string_member_with_default(overrides, key, NULL)) : NULL;
-    gboolean previous = rules_automatic();
+    gboolean previous = option && json_object_get_boolean_member(settings, option);
     if (key)
         json_object_set_string_member(overrides, key, names[kind]);
     else
-        json_object_set_boolean_member(settings, "automatic", automatic);
+        json_object_set_boolean_member(settings, option, active);
     g_autofree char *contents = json_to_string(node, FALSE);
     if (error || !g_file_set_contents_full(filename, contents, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600,
                                            &error)) {
         if (!key)
-            json_object_set_boolean_member(settings, "automatic", previous);
+            json_object_set_boolean_member(settings, option, previous);
         else if (old)
             json_object_set_string_member(overrides, key, old);
         else
@@ -258,8 +268,13 @@ static gboolean save_settings(GtkWidget *widget, const char *key, Kind kind, gbo
         pane_reset(it->data);
     return TRUE;
 }
-static void toggle(GtkSwitch *toggle, GParamSpec *pspec, gpointer data) {
-    save_settings(GTK_WIDGET(toggle), NULL, HIDDEN, gtk_switch_get_active(toggle));
+static void toggle_option(GtkSwitch *toggle, GParamSpec *pspec, gpointer data) {
+    gboolean active = gtk_switch_get_active(toggle);
+    if (!save_settings(GTK_WIDGET(toggle), NULL, HIDDEN, data, active)) {
+        g_signal_handlers_block_by_func(toggle, G_CALLBACK(toggle_option), data);
+        gtk_switch_set_active(toggle, !active);
+        g_signal_handlers_unblock_by_func(toggle, G_CALLBACK(toggle_option), data);
+    }
 }
 static guint choices(const char *key, Kind list[3]) {
     Kind base = default_kind(key);
@@ -271,7 +286,7 @@ static guint choices(const char *key, Kind list[3]) {
 static void selected(GtkDropDown *dd, GParamSpec *pspec, char *key) {
     Kind options[3];
     guint i = gtk_drop_down_get_selected(dd);
-    if (i < choices(key, options)) save_settings(GTK_WIDGET(dd), key, options[i], FALSE);
+    if (i < choices(key, options)) save_settings(GTK_WIDGET(dd), key, options[i], NULL, FALSE);
 }
 typedef struct {
     GtkWidget *list, *search, *add;
@@ -320,10 +335,11 @@ static void refresh(GtkWidget *widget, Settings *s) {
 static void insert(GtkWidget *widget, Settings *s) {
     g_autofree char *q = query(s);
     if (extension_valid(q) && !g_hash_table_contains(defaults, q) &&
-        !json_object_has_member(overrides, q) && save_settings(widget, q, HIDDEN, FALSE))
+        !json_object_has_member(overrides, q) && save_settings(widget, q, HIDDEN, NULL, FALSE))
         refresh(widget, s);
 }
 void settings_present(GtkWindow *parent) {
+    init_rules();
     GtkWindow *w = GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(w, "Preview Settings");
     gtk_window_set_default_size(w, 460, 540);
@@ -333,13 +349,19 @@ void settings_present(GtkWindow *parent) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     margins(box, 16, 16);
     gtk_window_set_child(w, box);
-    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_box_append(GTK_BOX(top), label_new("Preview copied paths and formulas"));
-    GtkWidget *enabled = gtk_switch_new();
-    gtk_switch_set_active(GTK_SWITCH(enabled), rules_automatic());
-    g_signal_connect(enabled, "notify::active", G_CALLBACK(toggle), NULL);
-    gtk_box_append(GTK_BOX(top), enabled);
-    gtk_box_append(GTK_BOX(box), top);
+    const char *labels[] = {"Preview copied paths and formulas",
+                            "Automatically load web images in Markdown"};
+    const char *options[] = {"automatic", "web-images"};
+    for (guint i = 0; i < G_N_ELEMENTS(options); i++) {
+        GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        gtk_box_append(GTK_BOX(top), label_new(labels[i]));
+        GtkWidget *enabled = gtk_switch_new();
+        gtk_switch_set_active(GTK_SWITCH(enabled),
+                              json_object_get_boolean_member(settings, options[i]));
+        g_signal_connect(enabled, "notify::active", G_CALLBACK(toggle_option), (gpointer)options[i]);
+        gtk_box_append(GTK_BOX(top), enabled);
+        gtk_box_append(GTK_BOX(box), top);
+    }
     Settings *s = g_new0(Settings, 1);
     g_object_set_data_full(G_OBJECT(w), "prefs", s, g_free);
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

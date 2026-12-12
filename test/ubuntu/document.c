@@ -5,6 +5,7 @@
 #include <turbojpeg.h>
 #include <gtksourceview/gtksource.h>
 #include <string.h>
+#include <libsoup/soup.h>
 
 GType embodied_document_get_type(void);
 
@@ -130,7 +131,10 @@ static void inline_images(void) {
     g_assert_true(
         g_file_set_contents(path, g_bytes_get_data(fixture, NULL), g_bytes_get_size(fixture), NULL));
     g_autoptr(GString) md =
-        g_string_new("![a](sample%20picture.jpg) ![**b**](sample%20picture.jpg)\n\n");
+        g_string_new("![a](sample%20picture.jpg) ![**b**](sample%20picture.jpg#plot)\n\n"
+                     "![third][ref] <img alt='fourth' src=\"sample%20picture.jpg\">\n\n"
+                     "[ref]: <sample picture.jpg>\n\n"
+                     "`<img src='sample%20picture.jpg'>`\n\n");
     for (int i = 0; i < 200; i++)
         g_string_append(md, "more lines\n\n");
     g_string_append(md, "$x^2$ and $x^2$\n");
@@ -138,15 +142,96 @@ static void inline_images(void) {
     GtkTextView *view = GTK_TEXT_VIEW(widget);
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
     GtkWindow *window = present(view);
-    wait_for_pictures(view, 2);
+    wait_for_pictures(view, 4);
     GdkPaintable *one = NULL;
-    g_assert_cmpint(pictures(buffer, &one), ==, 2);
+    g_assert_cmpint(pictures(buffer, &one), ==, 4);
     g_assert_cmpint(gdk_paintable_get_intrinsic_width(one), ==, 60);
     GtkTextIter end;
     gtk_text_buffer_get_end_iter(buffer, &end);
     gtk_text_view_scroll_to_iter(view, &end, 0.0, TRUE, 0, 1);
-    wait_for_pictures(view, 4);
+    wait_for_pictures(view, 6);
     gtk_window_destroy(window);
+}
+
+static void media_sources(void) {
+    const char *cases[][2] = {
+        {"img/a%20b.png#figure", "/project/img/a b.png"},
+        {"../图.png", "/project/../图.png"}, {"/plots/a.png", "/plots/a.png"},
+        {"file://localhost/tmp/test.jpg", "/tmp/test.jpg"}, {"~/photo.jpg", "~/photo.jpg"},
+        {"file://another.host/test.jpg", NULL}, {"//example.com/img", NULL},
+        {"%2F%2Fexample.com/x", NULL}, {"bad%00name", NULL}, {"ftp://example.org/x", NULL},
+        {"https://user:pass@example.org/a.png", NULL}, {"http:///a.png", NULL},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autofree char *resolved = media_source(cases[i][0], "/project", TRUE);
+        g_assert_cmpstr(resolved, ==, cases[i][1]);
+    }
+    g_autoptr(GBytes) fixture = sample_jpeg(900, 450);
+    g_autofree char *encoded = g_base64_encode(g_bytes_get_data(fixture, NULL), g_bytes_get_size(fixture));
+    g_assert_cmpuint(strlen(encoded), >, 4096);
+    g_autofree char *md = g_strdup_printf("![photo](data:image/jpeg;base64,%s)\n\n"
+                                          "![bad data](data:image/png;base64,!!)", encoded);
+    g_autoptr(GtkTextView) view = render("markdown", md);
+    GtkWindow *window = present(view);
+    wait_for_pictures(view, 1);
+    gtk_window_destroy(window);
+}
+
+static void serve_image(SoupServer *server, SoupServerMessage *msg, const char *path,
+                        GHashTable *query, gpointer data) {
+    (*(int *)data)++;
+    g_autoptr(GBytes) image = sample_jpeg(80, 40);
+    soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
+    soup_server_message_set_response(msg, "image/jpeg", SOUP_MEMORY_COPY,
+                                     g_bytes_get_data(image, NULL), g_bytes_get_size(image));
+}
+
+static void web_images(void) {
+    int requests = 0;
+    g_autoptr(SoupServer) server = soup_server_new(NULL, NULL);
+    soup_server_add_handler(server, NULL, serve_image, &requests, NULL);
+    g_autoptr(GError) error = NULL;
+    soup_server_listen_local(server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error);
+    g_assert_no_error(error);
+    GSList *urls = soup_server_get_uris(server);
+    g_autofree char *url = g_uri_to_string(urls->data);
+    g_slist_free_full(urls, (GDestroyNotify)g_uri_unref);
+    g_autofree char *md = g_strdup_printf("![a](%spic.jpg) <img src='%spic.jpg'>", url, url);
+    g_assert_false(rules_web_images());
+    for (int automatic = 0; automatic <= 1; automatic++) {
+        g_autoptr(GtkTextView) view = render("markdown", md);
+        GtkWindow *window = present(view);
+        if (!automatic) {
+            GtkWidget *button = NULL;
+            gint64 deadline = g_get_monotonic_time() + 4 * G_TIME_SPAN_SECOND;
+            while (!button) {
+                g_assert_true(g_get_monotonic_time() < deadline);
+                g_main_context_iteration(NULL, FALSE);
+                for (GtkWidget *w = gtk_widget_get_first_child(GTK_WIDGET(view)); w;
+                     w = gtk_widget_get_next_sibling(w))
+                    if (GTK_IS_BUTTON(w)) button = w;
+            }
+            g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(button)), ==, "Load image");
+            g_assert_cmpint(requests, ==, 0);
+            g_signal_emit_by_name(button, "clicked");
+        }
+        wait_for_pictures(view, 2);
+        g_assert_cmpint(requests, ==, automatic + 1);
+        if (!automatic) {
+            settings_present(window);
+            GListModel *windows = gtk_window_get_toplevels();
+            g_autoptr(GtkWindow) settings = g_list_model_get_item(windows, g_list_model_get_n_items(windows) - 1);
+            g_assert_cmpstr(gtk_window_get_title(settings), ==, "Preview Settings");
+            GtkWidget *first = gtk_widget_get_first_child(gtk_window_get_child(settings));
+            GtkWidget *second = gtk_widget_get_next_sibling(first);
+            GtkSwitch *toggle = GTK_SWITCH(gtk_widget_get_last_child(second));
+            g_assert_false(gtk_switch_get_active(toggle));
+            gtk_switch_set_active(toggle, TRUE);
+            g_assert_true(rules_web_images());
+            gtk_window_destroy(settings);
+        }
+        gtk_window_destroy(window);
+    }
 }
 
 static gboolean has_pixels(GdkPaintable *paintable) {
@@ -157,14 +242,15 @@ static gboolean has_pixels(GdkPaintable *paintable) {
 }
 
 static void image_cache(void) {
-    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "full.jpg", NULL);
     g_autoptr(GBytes) sample = sample_jpeg(1200, 900);
-    g_assert_true(
-        g_file_set_contents(path, g_bytes_get_data(sample, NULL), g_bytes_get_size(sample), NULL));
-    // Distinct URLs share a local fixture. The decoded total exceeds 16 MP.
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "index.md", NULL);
+    // Distinct files exercise eviction beyond the 16 MP texture budget.
     g_autoptr(GString) md = g_string_new(NULL);
     for (int i = 0; i < 17; i++) {
-        g_string_append_printf(md, "![image](full.jpg?%d)\n\n", i);
+        g_autofree char *name = g_strdup_printf("full%d.jpg", i);
+        g_autofree char *copy = g_build_filename(g_get_tmp_dir(), name, NULL);
+        g_assert_true(g_file_set_contents(copy, g_bytes_get_data(sample, NULL), g_bytes_get_size(sample), NULL));
+        g_string_append_printf(md, "![image](%s)\n\n", name);
         for (int j = 0; j < 50; j++)
             g_string_append(md, "line\n\n");
     }
@@ -457,6 +543,9 @@ static void decoder(void) {
 }
 
 int main(void) {
+    g_autofree char *config = g_dir_make_tmp("document-settings-XXXXXX", NULL);
+    g_assert_nonnull(config);
+    g_setenv("XDG_CONFIG_HOME", config, TRUE);
     adw_init();
     g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
     gtk_source_language_manager_prepend_search_path(gtk_source_language_manager_get_default(),
@@ -512,6 +601,8 @@ int main(void) {
     g_assert_null(link_at(buffer, "bad"));
     gtk_window_destroy(window);
     inline_images();
+    media_sources();
+    web_images();
     markdown_layout();
     wide_table();
     image_cache();

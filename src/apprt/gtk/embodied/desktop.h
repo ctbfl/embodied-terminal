@@ -40,6 +40,7 @@ GtkWidget *icon_button(GtkWidget *box, const char *icon, const char *label, GCal
 void set_icon(GtkWidget *button, const char *icon, const char *label);
 void margins(GtkWidget *widget, int x, int y);
 gboolean rules_automatic(void);
+gboolean rules_web_images(void);
 Kind rules_kind(const char *path);
 const char *rules_language(const char *language);
 const char *file_language(const char *name);
