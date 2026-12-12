@@ -63,6 +63,10 @@ def bounds(node):
 
 
 def xdo(*args):
+    # Some XKB maps make xdotool synthesize Alt with a named F key.
+    # Use the Xvfb keycode for F1..F10 to send exactly Ctrl+Fn.
+    if len(args) == 2 and args[0] == "key" and args[1].startswith("ctrl+F"):
+        args = ("key", "ctrl+" + str(66 + int(args[1][6:])))
     return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
 
 
@@ -373,13 +377,19 @@ def main():
     with ExitStack() as stack:
         log = stack.enter_context((out / "desktop-app.log").open("w"))
         override = ["--app-path=" + os.environ["APP_FILES"]] if "APP_FILES" in os.environ else []
+        if os.path.isabs(app_id):
+            launch = ["/usr/bin/env"]
+            binary = app_id
+        else:
+            launch = ["flatpak", "run", *override, "--command=/usr/bin/env", "--share=ipc", "--socket=x11",
+                      "--device=all", "--filesystem=home:ro", f"--filesystem={out}",
+                      "--talk-name=org.freedesktop.Flatpak", "--cwd=" + str(ROOT), app_id]
+            binary = "/app/bin/ghostty"
         for command in [
             [sys.executable, "-B", __file__, "--drag", str(fixture)],
-            ["flatpak", "run", *override, "--command=/usr/bin/env", "--share=ipc", "--socket=x11",
-             "--device=all", "--filesystem=home:ro", f"--filesystem={out}",
-             "--talk-name=org.freedesktop.Flatpak", "--cwd=" + str(ROOT), app_id, "GDK_BACKEND=x11",
-             f"XDG_CONFIG_HOME={out}/config", f"XDG_CACHE_HOME={out}/cache", f"XDG_STATE_HOME={out}/state",
-             f"TMPDIR={out}", "/app/bin/ghostty", "--config-default-files=false", "--gtk-single-instance=false",
+            [*launch, "GDK_BACKEND=x11", f"XDG_CONFIG_HOME={out}/config", f"XDG_CACHE_HOME={out}/cache",
+             f"XDG_STATE_HOME={out}/state", f"TMPDIR={out}", binary,
+             "--config-default-files=false", "--gtk-single-instance=false",
              "--title=" + TITLE, "--gtk-opengl-debug=false", "--window-width=126", "--window-height=45",
              "--font-size=12", "--clipboard-write=allow", "--confirm-close-surface=false", "--undo-timeout=60s",
              "--window-step-resize=true", "--keybind=ctrl+f2=toggle_quick_terminal",

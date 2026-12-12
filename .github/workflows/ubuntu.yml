@@ -63,3 +63,35 @@ jobs:
           /usr/bin/python3 -B test/ubuntu/ssh.py "$TMPDIR/app/files/share/ghostty/host/ghostty" "$TMPDIR"
           GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
             dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$TMPDIR"
+
+  deb:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and install the Ubuntu package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config meson ninja-build gettext patchelf flex bison \
+            libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libmd4c-dev \
+            libxml2-dev libxml2-utils libbz2-dev python3-dev python-gi-dev gir1.2-adw-1 \
+            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 openssh-server tmux \
+            xvfb xauth xdotool x11-utils imagemagick desktop-file-utils libgl1-mesa-dri
+          sudo install -d -m 755 /run/sshd
+          out="$PWD/output/$(date +%y%m%d-%H%M%S)-deb-tests"
+          mkdir -p "$out"
+          echo "TMPDIR=$out" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$out/zig.tar.xz"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $out/zig.tar.xz" | sha256sum -c -
+          tar -xf "$out/zig.tar.xz" -C "$out"
+          PATH="$out/zig-x86_64-linux-0.17.1:$PATH" dist/linux/build-deb.sh
+          sudo apt-get install -y ./output/*-deb/embodied-terminal_*.deb
+          desktop-file-validate /usr/share/applications/dev.embodied.terminal.desktop
+      - name: Exercise the installed terminal without Flatpak
+        run: |
+          export GHOSTTY_RESOURCES_DIR=/stale/ghostty/share/ghostty
+          /usr/bin/python3 -B test/ubuntu/preview.py
+          /usr/bin/python3 -B test/ubuntu/ssh.py /usr/bin/embodied-terminal "$TMPDIR"
+          GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
+            dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py /usr/bin/embodied-terminal "$TMPDIR"
