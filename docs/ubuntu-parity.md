@@ -166,6 +166,19 @@ The four processes ran in the order old, new, new, old, with 12 trials each. Pac
 
 The subsequent layout revision used the same 701-byte article in a larger 1066 × 700 window. The new reader took 13.64 ms to paint the first text frame at the median of 22 repeat opens. The previous reader took 12.36 ms across 11 repeats. The AMD GPU driver timed out during the final previous-reader run. The comparison is incomplete. It does not establish a performance change. Software rendering also exercised 41 scroll positions in a 4,202-line document with headings, lists, links, quotes and code.
 
+### Markdown media measurements
+
+The GTK reader was compared with the Linux reader at `2590076bc` using the same 701-byte bilingual article, 1066 × 700 window, GNOME 50 SDK and Xvfb with software rendering. Both native harnesses used `-O2`. Four processes per revision each opened the article 12 times, in alternating order, with normal CPU affinity while packages built. Times start when setting the Markdown source on a mapped view. These measurements exclude clipboard delivery, file reads, window startup and physical display latency.
+
+| Reader | Median text ready | Median first text paint | 95th percentile paint | Maximum paint |
+| --- | ---: | ---: | ---: | ---: |
+| Previous | 2.51 ms | 14.14 ms | 30.53 ms | 31.78 ms |
+| With media | 2.57 ms | 15.56 ms | 29.71 ms | 627.53 ms |
+
+A second run with thread scheduling counters measured median first paint of 13.98 and 13.68 ms respectively. The small median difference changed direction. The first run's 628 ms outlier occurred after text was ready at 2.89 ms. A separate 68-open trace reproduced a 713 ms frame with 705 ms of GTK thread run-queue wait recorded by Linux, 5.78 ms of GTK thread CPU time and 1.03 ms of parser thread CPU time. A 112 ms frame in that trace had no measured GTK run-queue wait. The cause of that delay remains unresolved. The test could not assign a cause to every slow frame.
+
+A document with 100 MP4 references created four nearby placeholders in a 900 × 810 view. GStreamer remained uninitialized for the entire idle test. Two references to the same web image made zero requests before clicking and one after clicking. Enabling automatic loading made one request on reopening. The native tests cover playback, switching, failure, scrolling and release. The Ubuntu desktop test plays an inline video over SSH. A separate NVIDIA OpenGL check at 2× scale covered Chinese and English text, formulas, table cells, a local poster and a blocked web poster.
+
 ### Local PNG latency
 
 A separate hardware-accelerated run used Xwayland on an AMD integrated GPU, GNOME 50 Flatpak and Linux 6.17. Each trial selected the same local path in Bash, pressed Ctrl+Shift+C and closed the card after it appeared. Timing starts immediately before sending the shortcut and ends at the first GTK after-paint signal following insertion of the image. It excludes physical display scanout. The file was a 1913 × 1913 RGB PNG of 1,544,569 bytes.
