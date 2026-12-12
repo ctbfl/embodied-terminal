@@ -690,6 +690,19 @@ static GdkPaintable *fit(GdkTexture *texture, int width) {
     return gtk_snapshot_free_to_paintable(s, &GRAPHENE_SIZE_INIT(width, height));
 }
 
+// GtkTextView is scrollable, so its natural height can be just one line.
+// Use the laid-out document height. Only tall tables need vertical scrolling.
+static void table_height(GtkAdjustment *adjustment, GtkScrolledWindow *scroll) {
+    double content = gtk_adjustment_get_upper(adjustment);
+    if (content <= gtk_adjustment_get_page_size(adjustment)) return;
+    int bar = 0;
+    gtk_widget_measure(gtk_scrolled_window_get_hscrollbar(scroll), GTK_ORIENTATION_VERTICAL, -1, &bar,
+                       NULL, NULL, NULL);
+    int height = MIN(480, (int)ceil(content) + bar);
+    if (height > gtk_scrolled_window_get_min_content_height(scroll))
+        gtk_scrolled_window_set_min_content_height(scroll, height);
+}
+
 // Wide tables get one selectable GtkTextView, never a widget per cell.
 // GTK lays out the visible rows and owns horizontal scrolling.
 static void scroll_table(GtkTextView *view, Range *r, GtkTextIter *a, GtkTextIter *b, int width) {
@@ -710,8 +723,9 @@ static void scroll_table(GtkTextView *view, Range *r, GtkTextIter *a, GtkTextIte
     GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(r->scroll);
     gtk_scrolled_window_set_policy(scroll, GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_has_frame(scroll, TRUE);
-    gtk_scrolled_window_set_max_content_height(scroll, 480);
-    gtk_scrolled_window_set_propagate_natural_height(scroll, TRUE);
+    gtk_scrolled_window_set_overlay_scrolling(scroll, FALSE);
+    g_signal_connect_object(gtk_scrolled_window_get_vadjustment(scroll), "changed",
+                            G_CALLBACK(table_height), scroll, 0);
     gtk_scrolled_window_set_child(scroll, grid);
     gtk_widget_set_size_request(r->scroll, width, -1);
     gtk_text_buffer_delete(buffer, a, b);

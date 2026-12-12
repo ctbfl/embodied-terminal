@@ -174,6 +174,16 @@ static void wide_table(void) {
     g_assert_true(GTK_IS_SCROLLED_WINDOW(children[0]));
     GtkWidget *table = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(children[0]));
     g_assert_true(GTK_IS_TEXT_VIEW(table));
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(children[0]));
+    GtkAdjustment *horizontal = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(children[0]));
+    gint64 deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    while (gtk_adjustment_get_upper(horizontal) <= gtk_adjustment_get_page_size(horizontal) ||
+           gtk_adjustment_get_page_size(vertical) < 60 ||
+           gtk_adjustment_get_page_size(vertical) < gtk_adjustment_get_upper(vertical)) {
+        g_assert_true(g_get_monotonic_time() < deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
     g_assert_cmpint(gtk_text_buffer_get_line_count(gtk_text_view_get_buffer(GTK_TEXT_VIEW(table))), >,
                     2);
     gtk_window_destroy(window);
