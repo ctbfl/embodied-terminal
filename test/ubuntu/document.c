@@ -308,6 +308,84 @@ static void png_preview(gboolean alpha) {
     image_clear(&img);
 }
 
+// Inspect actual GTK textures, including both sides of a page boundary.
+static void wait_for_pages(GtkWidget *view, guint expected) {
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        GtkSnapshot *snapshot = gtk_snapshot_new();
+        GTK_WIDGET_GET_CLASS(view)->snapshot(view, snapshot);
+        g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(snapshot);
+        if (node && gsk_render_node_get_node_type(node) == GSK_CONTAINER_NODE) {
+            guint count = 0;
+            for (guint i = 0; i < gsk_container_node_get_n_children(node); i++) {
+                GskRenderNode *child = gsk_container_node_get_child(node, i);
+                if (gsk_render_node_get_node_type(child) == GSK_TEXTURE_NODE) count++;
+            }
+            if (count == expected) return;
+        }
+        g_usleep(1000);
+    }
+    g_error("Expected %u rendered PDF pages in the viewport", expected);
+}
+
+static void scroll_pdf(void) {
+    g_autofree char *path = g_build_filename(g_get_tmp_dir(), "mixed.pdf", NULL);
+    cairo_surface_t *pdf = cairo_pdf_surface_create(path, 600, 800);
+    for (int i = 1; i <= 500; i++) {
+        cairo_pdf_surface_set_size(pdf, i == 2 ? 800 : 600, i == 2 ? 400 : 800);
+        cairo_surface_show_page(pdf);
+    }
+    cairo_surface_finish(pdf);
+    g_assert_cmpint(cairo_surface_status(pdf), ==, CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(pdf);
+    g_autoptr(GCancellable) stop = g_cancellable_new();
+    g_autoptr(GError) error = NULL;
+    Preview preview = {.stop = stop, .controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)};
+    preview.image.texture = pdf_open(&preview.pdf, path, NULL, 504, stop, &error);
+    g_assert_no_error(error);
+    GdkTexture *first = preview.image.texture;
+    g_object_add_weak_pointer(G_OBJECT(first), (gpointer *)&first);
+    GtkWidget *scroll = pdf_reader(&preview);
+    GtkWidget *view = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroll));
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(box), scroll);
+    gtk_box_append(GTK_BOX(box), preview.controls);
+    GtkWidget *back = gtk_widget_get_first_child(preview.controls);
+    GtkLabel *number = GTK_LABEL(gtk_widget_get_next_sibling(back));
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_child(window, box);
+    gtk_window_set_default_size(window, 504, 338);
+    gtk_window_present(window);
+    wait_for_pages(view, 1);
+    g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 1 of 500");
+    g_assert_false(gtk_widget_get_sensitive(back));
+    gtk_adjustment_set_value(y, 500);
+    wait_for_pages(view, 2);
+    g_signal_emit_by_name(gtk_widget_get_last_child(preview.controls), "clicked");
+    g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 2 of 500");
+    g_signal_emit_by_name(back, "clicked");
+    g_assert_cmpfloat(gtk_adjustment_get_value(y), ==, 0);
+    for (int i = 1; i <= 500; i++)
+        gtk_adjustment_set_value(y, i * gtk_adjustment_get_upper(y) / 500);
+    wait_for_pages(view, 1);
+    g_assert_cmpstr(gtk_label_get_text(number), ==, "Page 500 of 500");
+    g_assert_false(gtk_widget_get_sensitive(gtk_widget_get_last_child(preview.controls)));
+    gtk_adjustment_set_value(y, 0);
+    wait_for_pages(view, 1);
+    // GTK can retain the last frame until the next paint.
+    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (first && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    g_assert_null(first);
+    gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y) / 2);
+    g_cancellable_cancel(stop);
+    gtk_window_destroy(window);
+}
+
 static void decoder(void) {
     g_autofree char *path = g_build_filename(g_get_tmp_dir(), "two.pdf", NULL);
     cairo_surface_t *pdf = cairo_pdf_surface_create(path, 320, 240);
@@ -328,7 +406,7 @@ static void decoder(void) {
     g_assert_cmpint(gdk_texture_get_width(a), ==, 640);
     g_autoptr(GdkTexture) b = pdf_render(&doc, 2, 640, stop, &error);
     g_assert_no_error(error);
-    g_assert_cmpint(gdk_texture_get_width(b), ==, 480);
+    g_assert_cmpint(gdk_texture_get_height(b), ==, 854);
     pdf_close(&doc, stop);
 
     Pdf local = {0};
@@ -338,7 +416,7 @@ static void decoder(void) {
     g_assert_cmpint(remove(path), ==, 0);
     g_autoptr(GdkTexture) second = pdf_render(&local, 2, 640, stop, &error);
     g_assert_no_error(error);
-    g_assert_cmpint(gdk_texture_get_width(second), ==, 480);
+    g_assert_cmpint(gdk_texture_get_height(second), ==, 854);
     pdf_close(&local, stop);
 
     g_autoptr(GBytes) bytes = sample_jpeg(3200, 2400);
@@ -410,6 +488,7 @@ int main(void) {
     wide_table();
     image_cache();
     decoder();
+    scroll_pdf();
     png_preview(FALSE);
     png_preview(TRUE);
     const char *formulas[] = {"$$x^3$$", "$\\frac{1}{2}$", "\\[x+1\\]"};

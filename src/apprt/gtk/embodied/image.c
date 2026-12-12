@@ -105,14 +105,18 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
             !g_output_stream_write_all(input, g_bytes_get_data(bytes, NULL), length, NULL, stop, error))
             return NULL;
     }
-    guint32 req[] = {first, second}, header[3];
+    // Images request a size. PDF requests carry page, target width and
+    // height limit so the decoder can fit unfamiliar paper in one pass.
+    guint32 req[] = {first, second, PDF_MAX_EDGE}, header[3];
+    gsize length = !strcmp(format, "pdf") ? sizeof req : 2 * sizeof *req;
     GInputStream *output = g_subprocess_get_stdout_pipe(pdf->child);
     gsize n;
-    if (!g_output_stream_write_all(g_subprocess_get_stdin_pipe(pdf->child), req, sizeof req, NULL, stop,
+    if (!g_output_stream_write_all(g_subprocess_get_stdin_pipe(pdf->child), req, length, NULL, stop,
                                    error) ||
         !g_input_stream_read_all(output, header, sizeof header, &n, stop, error))
         return NULL;
-    if (n != sizeof header || !header[0] || !header[1] || !header[2] ||
+    // Bound the PDF layout index to 8 MB even for a corrupt page count.
+    if (n != sizeof header || !header[0] || !header[1] || !header[2] || header[2] > 1000000 ||
         (guint64)header[0] * header[1] > PIXEL_LIMIT)
         return invalid(error, "Document or image could not be decoded within the preview limits");
     gboolean jpeg = !strcmp(format, "jpeg");
@@ -126,13 +130,13 @@ static GdkTexture *render(Pdf *pdf, GBytes *bytes, guint32 first, guint32 second
     return gdk_memory_texture_new(header[0], header[1], jpeg ? GDK_MEMORY_R8G8B8 : GDK_MEMORY_DEFAULT,
                                   data, stride);
 }
-GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint edge, GCancellable *stop,
+GdkTexture *pdf_open(Pdf *pdf, const char *path, GBytes *bytes, guint width, GCancellable *stop,
                      GError **error) {
     if (!bytes && !start_decoder(pdf, "pdf-fd", path, stop, error)) return NULL;
-    return render(pdf, bytes, 1, edge, "pdf", stop, error);
+    return render(pdf, bytes, 1, width, "pdf", stop, error);
 }
-GdkTexture *pdf_render(Pdf *pdf, guint page, guint edge, GCancellable *stop, GError **error) {
-    return render(pdf, NULL, page, edge, "pdf", stop, error);
+GdkTexture *pdf_render(Pdf *pdf, guint page, guint width, GCancellable *stop, GError **error) {
+    return render(pdf, NULL, page, width, "pdf", stop, error);
 }
 
 void image_clear(Image *img) {

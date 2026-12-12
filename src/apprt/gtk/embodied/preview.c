@@ -77,6 +77,22 @@ static gboolean key(GtkEventControllerKey *ctrl, guint key, guint code, GdkModif
         preview_close(v->pane);
         return TRUE;
     }
+    if (v->loaded && v->kind == PDF) {
+        GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->view));
+        double pos = gtk_adjustment_get_value(y), step = gtk_adjustment_get_step_increment(y);
+        double page = gtk_adjustment_get_page_increment(y);
+        switch (key) {
+        case GDK_KEY_Home: pos = 0; break;
+        case GDK_KEY_End: pos = gtk_adjustment_get_upper(y); break;
+        case GDK_KEY_Up: pos -= step; break;
+        case GDK_KEY_Down: pos += step; break;
+        case GDK_KEY_Page_Up: pos -= page; break;
+        case GDK_KEY_Page_Down: pos += page; break;
+        default: return FALSE;
+        }
+        gtk_adjustment_set_value(y, pos);
+        return TRUE;
+    }
     return media_key(v, key, state);
 }
 static void buttons(Preview *v) {
@@ -487,42 +503,6 @@ static GtkWidget *code_view(Preview *v, const char *text) {
     return GTK_WIDGET(view);
 }
 
-static void update_page(Preview *v) {
-    char text[48];
-    g_snprintf(text, sizeof text, "Page %u of %u", v->page, v->pdf.pages);
-    gtk_label_set_text(GTK_LABEL(v->number), text);
-    gtk_widget_set_sensitive(v->previous, v->page > 1);
-    gtk_widget_set_sensitive(v->next, v->page < v->pdf.pages);
-}
-static void render_page(GTask *task, gpointer source, gpointer data, GCancellable *stop) {
-    Preview *v = data;
-    g_autoptr(GError) err = NULL;
-    GdkTexture *texture = pdf_render(&v->pdf, v->page, 1650, stop, &err);
-    if (texture)
-        g_task_return_pointer(task, texture, g_object_unref);
-    else
-        g_task_return_error(task, g_steal_pointer(&err));
-}
-static void rendered_page(GObject *obj, GAsyncResult *res, gpointer data) {
-    Preview *v = data;
-    g_autoptr(GError) err = NULL;
-    g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
-    if (tex && !v->closed) {
-        gtk_picture_set_paintable(GTK_PICTURE(v->picture), GDK_PAINTABLE(tex));
-        update_page(v);
-    } else if (!v->closed)
-        pane_alert(v->pane, err->message);
-    preview_unref(v);
-}
-static void turn(Preview *v, GtkWidget *button) {
-    gtk_widget_set_sensitive(v->previous, FALSE);
-    gtk_widget_set_sensitive(v->next, FALSE);
-    v->page += button == v->next ? 1 : -1;
-    g_autoptr(GTask) task = g_task_new(NULL, v->stop, rendered_page, preview_ref(v));
-    g_task_set_task_data(task, v, NULL);
-    g_task_run_in_thread(task, render_page);
-}
-
 static gboolean load(Preview *v, GError **error) {
     if (v->kind == FORMULA) return TRUE;
     gboolean relative = *v->input != '/' && !g_str_has_prefix(v->input, "~/");
@@ -591,8 +571,7 @@ static gboolean load(Preview *v, GError **error) {
         if (v->image.animation || MAX(v->image.width, v->image.height) <= texture_edge(v->image.texture))
             g_clear_pointer(&v->bytes, g_bytes_unref);
     } else if (v->kind == PDF) {
-        v->page = 1;
-        v->image.texture = pdf_open(&v->pdf, v->path, v->bytes, 1650, v->stop, error);
+        v->image.texture = pdf_open(&v->pdf, v->path, v->bytes, v->decode_width, v->stop, error);
         g_clear_pointer(&v->bytes, g_bytes_unref);
         if (!v->image.texture) return FALSE;
     }
@@ -622,15 +601,7 @@ static void loaded(GObject *obj, GAsyncResult *res, gpointer data) {
     v->loaded = TRUE;
     if (*v->session.alias) gtk_label_set_text(GTK_LABEL(v->subtitle), session_host(&v->session));
     if (v->kind == PDF) {
-        v->picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(v->image.texture));
-        g_clear_object(&v->image.texture);
-        preview_replace(v, v->picture);
-        v->previous =
-            icon_button(v->controls, "go-previous-symbolic", "Previous page", G_CALLBACK(turn), v);
-        v->number = gtk_label_new("");
-        gtk_box_append(GTK_BOX(v->controls), v->number);
-        v->next = icon_button(v->controls, "go-next-symbolic", "Next page", G_CALLBACK(turn), v);
-        update_page(v);
+        preview_replace(v, pdf_reader(v));
     } else if (v->kind == IMAGE || v->kind == AUDIO || v->kind == VIDEO)
         preview_media(v);
     else {
@@ -674,6 +645,9 @@ void preview_open(Pane *p, const char *path, Kind kind, gboolean local, gboolean
     v->local = local;
     g_object_get(p->surface, "pwd", &v->pwd, NULL);
     anchor_panels(v);
+    if (kind == PDF)
+        v->decode_width =
+            MIN(PDF_MAX_EDGE, (guint)v->compact.width * gtk_widget_get_scale_factor(p->render));
     if (explicit_link) build(v);
     g_autoptr(GTask) task = g_task_new(NULL, v->stop, loaded, preview_ref(v));
     g_task_set_task_data(task, v, NULL);

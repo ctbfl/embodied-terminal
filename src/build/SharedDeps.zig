@@ -718,9 +718,9 @@ fn addGtk(
             .root = b.path("src/apprt/gtk"),
             .flags = if (self.config.x11) &.{"-DEMBODIED_X11"} else &.{},
             .files = &.{
-                "embodied.c",         "document.c",         "embodied/automation.c", "embodied/image.c",
-                "embodied/media.c",   "embodied/preview.c", "embodied/rules.c",      "embodied/ssh.c",
-                "embodied/updates.c", "embodied/upload.c",
+                "embodied.c",       "document.c",         "embodied/automation.c", "embodied/image.c",
+                "embodied/media.c", "embodied/pdf.c",     "embodied/preview.c",    "embodied/rules.c",
+                "embodied/ssh.c",   "embodied/updates.c", "embodied/upload.c",
             },
         });
     }

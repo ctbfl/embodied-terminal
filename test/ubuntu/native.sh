@@ -13,7 +13,7 @@ cc "${flags[@]}" -o "$TMPDIR/libexec/embodied-decoder" "$root/decoder.c" \
 cc "${flags[@]}" -o "$TMPDIR/bin/rules-test" test/ubuntu/rules.c "$root/ssh.c" \
     $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 json-glib-1.0 gio-unix-2.0)
 cc "${flags[@]}" -o "$TMPDIR/bin/document-test" test/ubuntu/document.c \
-    src/apprt/gtk/document.c "$root"/{rules,image,ssh}.c \
+    src/apprt/gtk/{document,embodied}.c "$root"/{rules,image,pdf,ssh}.c \
     $(pkg-config --cflags --libs libadwaita-1 gtksourceview-5 md4c lasem-0.6 \
         json-glib-1.0 gio-unix-2.0 libsoup-3.0 glycin-gtk4-2 libturbojpeg) -lm
 export G_DEBUG=fatal-criticals

@@ -22,16 +22,18 @@ static int pdf(GBytes *bytes) {
         return 1;
     }
     int pages = poppler_document_get_n_pages(doc);
-    guint32 req[2];
+    guint32 req[3];
     while (fread(req, sizeof req, 1, stdin) == 1) {
-        if (!req[0] || req[0] > (guint)pages || !req[1] || req[1] > 4096) return 1;
+        if (!req[0] || req[0] > (guint)pages || !req[1] || req[1] > 4096 ||
+            !req[2] || req[2] > 4096)
+            return 1;
         PopplerPage *page = poppler_document_get_page(doc, req[0] - 1);
         if (!page) return 1;
         double w, h;
         poppler_page_get_size(page, &w, &h);
         if (!isfinite(w) || !isfinite(h) || w < 1 || h < 1) return 1;
-        double factor = req[1] / MAX(w, h);
-        int width = ceil(w * factor), height = ceil(h * factor);
+        double factor = MIN(req[1] / w, req[2] / h);
+        int width = MIN(req[1], ceil(w * factor)), height = MIN(req[2], ceil(h * factor));
         cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
         cairo_t *cr = cairo_create(surface);
         cairo_set_source_rgb(cr, 1, 1, 1);
