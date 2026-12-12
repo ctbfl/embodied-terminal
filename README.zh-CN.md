@@ -10,11 +10,11 @@
 
 基于 [Ghostty](https://github.com/ghostty-org/ghostty) 的 macOS 和 Linux 原生终端，面向机器人和具身智能研究。
 
-**[下载 Apple Silicon 版](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Ubuntu 构建](docs/ubuntu-parity.md) &nbsp;&nbsp; [功能](#功能) &nbsp;&nbsp; [快速开始](#快速开始) &nbsp;&nbsp; [SSH 配置](#ssh-配置) &nbsp;&nbsp; [完整演示视频](docs/media/demo.mp4)
+**[macOS](#macos)** · **[Linux](#linux)** · [功能](#功能) · [SSH 配置](#ssh-配置) · [完整演示视频](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="复制远程路径后，运行录像在光标旁打开；放大图片可查看插入失败的细节"></a>
 
-<sub>界面演示使用示例数据。机器人视频由 MuJoCo 仿真生成。</sub>
+<sub>演示使用 macOS 界面和示例数据。机器人视频由 MuJoCo 仿真生成。</sub>
 
 </div>
 
@@ -26,30 +26,35 @@
 
 ### 复制路径即可预览
 
-在本地或 SSH 窗格中选中文件路径，在 macOS 上按 <kbd>⌘</kbd><kbd>C</kbd>，在 Linux 上按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>。文件会在光标旁的小窗口中打开，键盘焦点留在终端。
+在本地或 SSH 窗格中选中文件路径并复制，预览就会在鼠标旁打开，键盘焦点留在终端。也可以点击 OSC 8 `file://` 链接预览支持的文件。
 
-点击终端中的 OSC 8 `file://` 链接，即可预览支持的文件。
+| 操作 | macOS | Linux |
+| --- | --- | --- |
+| 复制选中的路径或公式并预览 | <kbd>⌘</kbd>+<kbd>C</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>（推荐） |
+| 设置自动预览和文件类型 | **Settings → Media Preview** | 右键单击窗格 → **Preview Settings…** |
+
+Linux 上推荐用 **Ctrl+Shift+C** 复制。**Ctrl+C** 也能复制选中的文字，但在没有选区时会向正在运行的命令发送中断信号。
 
 | 类型 | 格式 |
 | --- | --- |
 | 视频 | MP4、MOV、M4V |
 | 图片 | PNG、JPEG、GIF、WebP、HEIC、TIFF、BMP |
-| 文档 | PDF，以及支持 LaTeX 独立公式的 Markdown |
+| 文档 | PDF、支持 LaTeX 公式的 Markdown、纯文本和源代码 |
 | 音频 | MP3、WAV、M4A、AIFF |
 
-展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远端音视频按需加载。macOS 上较大的 PDF 可在下载期间先显示首页。远端图片、音频和 PDF 上限为 100 MiB，Markdown 上限为 4 MiB，文本和代码上限为 1 MiB。
+展开图片预览后，可以按原始像素放大和平移。所有预览文件都可以另存为本地副本。远端音视频按需加载。macOS 可以在下载较大的远程 PDF 时先显示首页。Linux 会在下载完成后打开文档，随滚动按需渲染页面。远端图片、音频和 PDF 上限为 100 MiB，Markdown 上限为 4 MiB，文本和代码上限为 1 MiB。
 
 ### 阅读智能体的 Markdown 笔记和公式
 
 Markdown 预览会从文档所在的机器加载图片。例如 `![曲线](figures/plot.png)` 会从 Markdown 文件所在目录查找，在 SSH 窗格中也一样。也支持引用式图片、内嵌的 Base64 图片和独立的 `<img src="…">` 标签。
 
-HTTP 和 HTTPS 图片默认在点击 **Load image** 后加载。要自动加载，请开启 **Automatically load web images in Markdown**。在 macOS 上打开 **Settings → Media Preview**，在 Linux 上右键单击终端窗格，选择 **Preview Settings…**。开启后，你的电脑会自动向图片所在网站发出请求。
+网络图片和视频封面默认在点击 **Load image** 后加载。要自动加载，请在上表所列的预览设置中开启 **Automatically load web images in Markdown**。开启后，你的电脑会自动向图片所在网站发出请求。
 
 用 `![回放](./videos/run.mp4)` 嵌入视频，或用 `[![回放](cover.png)](./videos/run.mp4)` 指定封面。也支持 HTML 的 `<video src="…">` 和 `<video><source src="…"></video>`。普通的 `[播放链接](./videos/run.mp4)` 在点击前保留文字形式。
 
 点击后才加载本地、SSH 或网页视频。只有路径明确以 `.mp4` 结尾时才会启用内嵌播放。视频完全滚出视野后自动暂停，在同一文档中播放另一个视频时，上一段会停止。
 
-Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可以直接复制一段完整公式，连同两端的分隔符一起复制，即可单独预览该公式。
+Markdown 支持 `$x^2$` 这样的行内公式，以及用 `$$…$$` 或 `\[…\]` 包裹的独立公式。连同分隔符一起复制完整公式，即可单独预览。Linux 使用 Lasem，遇到不支持的表达式会保留源码。
 
 <img src="docs/media/notes.png" width="100%" alt="远程 Markdown 笔记和已渲染的公式">
 
@@ -69,34 +74,26 @@ Markdown 预览支持渲染 `\[` 和 `\]` 之间的 LaTeX 独立公式。也可�
 
 ## 快速开始
 
-### Ubuntu
-
-Ubuntu 26.04 amd64 可使用原生 `.deb`，安装后运行 `embodied-terminal`。Ubuntu 24.04 推荐 Flatpak，避免更换桌面系统库。两种包共用桌面应用 ID，建议只安装一种。详见[安装与构建说明](docs/ubuntu-parity.md)。
-
-两种包均使用本机的 shell、OpenSSH 配置和 SSH agent。在仓库根目录执行以下命令，构建并安装 Flatpak 版本。
-
-```sh
-sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils
-flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
-mkdir -p "$out"
-TMPDIR="$out" flatpak-builder --user --install-deps-from=flathub --install \
-  --state-dir="$out/state" "$out/app" flatpak/com.mitchellh.ghostty.yml
-flatpak run dev.embodied.terminal
-```
-
-右键单击窗格，选择 **Preview Settings…** 设置自动预览和文件类型，或选择 **Upload Files…** 上传文件。按住 Alt 拖放可粘贴本地路径。配置文件位于 `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`。本地构建没有官方更新源，升级时请重新构建安装。测试方法、签名更新和桌面环境限制见[Ubuntu 指南](docs/ubuntu-parity.md)。
-
 ### macOS
 
-1. 从 [最新 Release](https://github.com/ctbfl/embodied-terminal/releases/latest) 下载 Apple Silicon 版 `.dmg`，打开后将 **Embodied Terminal** 拖入**应用程序**。
-2. 像平时一样执行 `ssh your-host`，然后复制视频或图片的绝对路径。
+从 [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases/latest) 下载 Apple Silicon 版 DMG，打开后将 **Embodied Terminal** 拖入**应用程序**。更新时，选择 **Embodied Terminal → Check for Updates…**。如果没有这个菜单项，请手动安装一次最新 DMG。
 
-复制路径后会自动打开预览。这项功能可在 **Settings → Media Preview** 中调整。
+### Linux
 
-如果 **Embodied Terminal** 菜单里有 **Check for Updates…**，就可以在应用内更新。从没有这个菜单项的旧版升级时，手动安装一次最新的 DMG 即可。
+请选择一种安装方式。两种包都运行原生 GTK 应用，使用本机的 shell、OpenSSH 配置和 SSH agent。
 
-主题、字体和快捷键沿用 Ghostty 的配置选项。详见 [Ghostty 文档](https://ghostty.org/docs)。
+| 系统 | 构建与安装 | 启动命令 |
+| --- | --- | --- |
+| Ubuntu 26.04 amd64 | [原生 DEB](docs/ubuntu-parity.md#native-ubuntu-2604-package) | `embodied-terminal` |
+| Ubuntu 24.04 amd64 或其他支持 Flatpak 的兼容 x86-64 系统 | [使用 GNOME 50 运行时的 Flatpak](docs/ubuntu-parity.md#flatpak) | `flatpak run dev.embodied.terminal` |
+
+Linux 安装包可从源码构建。[Linux 指南](docs/ubuntu-parity.md) 还介绍了本地安装包的使用、更新方式和 X11、Wayland 下的窗口行为。要上传文件，右键单击窗格，选择 **Upload Files…**，也可以直接拖入文件。按住 Alt 拖放可粘贴本地路径。
+
+### 试用预览
+
+运行 `ssh your-host`，选中图片或视频路径并复制。要在本地测试，可在本仓库根目录运行 `printf '%s\n' "$PWD/README.md"`，再复制输出的路径。
+
+两个平台的主题、字体和快捷键均沿用 [Ghostty 的配置选项](https://ghostty.org/docs)。本文介绍当前源码中的功能，部分功能可能会在下一个发行版中提供。
 
 ## SSH 配置
 
@@ -123,9 +120,11 @@ Host <shortcut-name>
 
 ## 开发
 
-Linux 版请参阅 [Ubuntu 构建与测试指南](docs/ubuntu-parity.md)。
+### Linux 构建
 
-### macOS
+[Linux 指南](docs/ubuntu-parity.md) 列出了两种构建方式的依赖。使用 `dist/linux/build-deb.sh` 构建 Ubuntu 26.04 原生包，或使用 [Flatpak 清单](flatpak/com.mitchellh.ghostty.yml) 构建 GNOME 运行时版本。[Linux 测试说明](docs/ubuntu-parity.md#run-the-linux-checks) 涵盖原生预览、SSH 文件传输和桌面操作。
+
+### macOS 构建
 
 源码构建已用 Zig 0.17.1、Xcode 27.0 和 Nushell 0.117.0 验证。在仓库根目录运行以下命令，构建并打开应用。
 

@@ -1,19 +1,37 @@
-# Embodied Terminal on Ubuntu
+# Embodied Terminal on Linux
+
+[Install](#choose-an-installation) · [Use the app](#use-the-desktop-app) · [SSH](#shell-integration-for-ssh) · [Settings](#optional-settings) · [Tests](#run-the-linux-checks) · [Performance](#performance-review)
+
+For the Apple Silicon app, see [macOS installation](../README.md#macos).
 
 ## Choose an installation
 
-Both packages run the same GTK terminal and use the host shell and OpenSSH. Install one format per desktop account. They share a desktop file ID and D-Bus name, so parallel installs can make launchers and desktop activation ambiguous.
+The native DEB and Flatpak both run the GTK app and use your host shell and OpenSSH. Choose one per desktop account. They share a desktop file ID and D-Bus name, so parallel installs can make launchers and desktop activation ambiguous.
+
+The instructions below cover both local packages and source builds. To build from source, start from the repository root on your chosen branch. For a fresh checkout, run
+
+```sh
+git clone https://github.com/ctbfl/embodied-terminal.git
+cd embodied-terminal
+```
 
 | Target | Install | Start | Updates |
 | --- | --- | --- | --- |
-| Ubuntu 26.04 amd64 | Native `.deb` | `embodied-terminal` | APT or a newer local package |
-| Ubuntu 24.04 amd64 and other compatible Flatpak hosts | Flatpak with the GNOME 50 runtime | `flatpak run dev.embodied.terminal` | Configured Flatpak origin or a newer local bundle |
+| Ubuntu 26.04 amd64 | [Native DEB](#native-ubuntu-2604-package) | `embodied-terminal` | Install a newer DEB with APT |
+| Ubuntu 24.04 amd64 and other compatible Flatpak hosts | [Flatpak](#flatpak) with the GNOME 50 runtime | `flatpak run dev.embodied.terminal` | Configured Flatpak origin or a newer local bundle |
 
 The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. The Papers 50 reader uses libadwaita 1.8 or later and Poppler 25.07 or later for the native GTK 4 PDF view. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux12_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+If you already have a DEB, run the following commands from the directory containing it. Substitute the filename of your package. APT resolves runtime dependencies.
+
+```sh
+sudo apt install ./embodied-terminal_0.1.1~dev.linux12_amd64.deb
+embodied-terminal
+```
+
+The executable and shell resources live under `/usr/lib/embodied-terminal`. An existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
@@ -26,33 +44,96 @@ sudo apt install build-essential curl pkg-config cmake meson ninja-build gettext
 dist/linux/build-deb.sh
 ```
 
-The script verifies and builds Blueprint 0.20.4, MD4C 0.6, Lasem and Papers 50.3 in its output directory. MD4C, Lasem and the PDF reader ship as private libraries. Ubuntu’s MD4C 0.5.2 shifts Markdown table cells when the first column is empty. The last line reports the path to the resulting `.deb`.
+The script verifies and builds Blueprint 0.20.4, MD4C 0.6, Lasem and Papers 50.3 in its output directory. MD4C, Lasem and the PDF reader ship as private libraries. Ubuntu’s MD4C 0.5.2 shifts Markdown table cells when the first column is empty. Install the resulting DEB with `sudo apt install` using the path printed by the build script.
 
 ### Flatpak
 
-The Flatpak uses GTK, the GNOME 50 runtime and the host's shell and OpenSSH. On Ubuntu 24.04 install the prerequisites and configure Flathub for your user account.
+On Ubuntu 24.04, use the GNOME 50 runtime to keep the desktop libraries unchanged. Configure Flathub for the runtime and SDK dependencies.
 
 ```sh
-sudo apt install flatpak flatpak-builder appstream-compose openssh-client
+sudo apt install flatpak openssh-client
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 ```
 
-If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, MD4C, Lasem and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
+If you already have a local bundle, run these commands from its directory.
 
 ```sh
+flatpak install --user flathub org.gnome.Platform//50
+flatpak install --user --bundle --or-update ./Embodied-Terminal-x86_64.flatpak
+flatpak run dev.embodied.terminal
+```
+
+To build the bundle yourself, run the following commands from the repository root. The [manifest](../flatpak/com.mitchellh.ghostty.yml) fetches Zig 0.17.1, MD4C, Lasem and the other pinned dependencies. It retains the upstream filename and installs the app as `dev.embodied.terminal`.
+
+```sh
+sudo apt install flatpak-builder appstream-compose
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
 mkdir -p "$out"
 export TMPDIR="$out"
 flatpak-builder --user --install-deps-from=flathub --state-dir="$out/state" \
   --repo="$out/repo" "$out/app" flatpak/com.mitchellh.ghostty.yml
-flatpak build-bundle "$out/repo" "$out/Embodied-Terminal-x86_64.flatpak" \
+flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+  "$out/repo" "$out/Embodied-Terminal-x86_64.flatpak" \
   dev.embodied.terminal stable
-flatpak install --user --bundle "$out/Embodied-Terminal-x86_64.flatpak"
+flatpak install --user --bundle --or-update "$out/Embodied-Terminal-x86_64.flatpak"
 ```
 
 Start it from the application launcher or run `flatpak run dev.embodied.terminal`. For a separate debug installation use `flatpak/com.mitchellh.ghostty-debug.yml`, app ID `dev.embodied.terminal-debug` and branch `tip`. The executable inside the package remains `ghostty`.
 
 The Flatpak can read your home directory, access the network and devices for terminals and graphics, and launch host commands. Shells and SSH run with your user permissions. Install only builds you trust. The runtime's installed codecs determine media support.
+
+## Use the desktop app
+
+Select a path or formula in a terminal pane and press **Ctrl+Shift+C** to copy and preview it. This is the recommended Linux shortcut. **Ctrl+C** also copies a selection, but without one it sends an interrupt to the running command.
+
+- The preview floats beside the pointer, keeping keyboard focus in the terminal. Clicking a plain path does not open a preview. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to enlarge the preview at the original pointer location. On X11 it flips to the other side when space runs out. On Wayland the compositor positions the popup. Shrinking restores the compact card’s last position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
+- Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
+- Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
+- Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
+- In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. Native installs show package manager instructions. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
+
+### Shell integration for SSH
+
+With the default settings, Bash, Zsh, Fish and Nushell load the integration automatically. In Elvish, run `use ghostty-integration` before connecting. The SSH wrapper registers the connection so previews and uploads can reuse it. Running `/usr/bin/ssh` directly bypasses that step. The pane can still show the host name even when transfers are unavailable.
+
+GTK watches each pane's private registration directory. The wrapper checks its foreground process group before publishing the badge. Removing the registration clears it. For clients that bypass the wrapper, entering raw mode can trigger one local process lookup. Other raw-mode applications can trigger that lookup too. No periodic host command runs to maintain the badge. Transfers independently verify the foreground job and session ID.
+
+### Optional settings
+
+Right-click a terminal pane and choose **Preview Settings…**. **Preview copied paths and formulas** is on by default. **Automatically load web images in Markdown** is off by default. Leave it off to fetch each web image or poster only when you click **Load image**. Turning it on lets image hosts receive requests as you read.
+
+The default configuration locations depend on the installation.
+
+| Package | Terminal settings | Preview preferences |
+| --- | --- | --- |
+| DEB | `~/.config/ghostty/config.ghostty` | `~/.config/embodied-terminal/preview.json` |
+| Flatpak | `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty` | `~/.var/app/dev.embodied.terminal/config/embodied-terminal/preview.json` |
+
+Use the terminal settings file for optional bindings such as these.
+
+```ini
+window-save-state = always
+undo-timeout = 30s
+keybind = ctrl+f2=toggle_quick_terminal
+keybind = ctrl+f3=toggle_secure_input
+keybind = ctrl+f6=undo
+keybind = ctrl+f7=redo
+```
+
+Timed undo keeps a closed terminal alive until the timeout. Restoring a saved layout starts new shells in the saved directories. Temporary titles, old processes and SSH connections do not survive an application restart.
+
+GTK private input pauses clipboard previews, restricts automation and requests private input from the input method. Linux cannot guarantee macOS Secure Keyboard Entry. X11 placement, floating and resize increments depend on window manager support. On Wayland, layer shell enables edge placement. For immediate keyboard capture there, set `quick-terminal-keyboard-interactivity = exclusive`. GNOME controls the position and stacking of its regular auto-hiding window. Global hotkeys require desktop support.
+
+### Desktop automation
+
+Enable `gtk-automation = true` and `gtk-single-instance = true`, restart the app and focus a pane. A caller on the session bus must receive approval. A grant lasts for the life of that connection and can expose terminal output and permit command execution. The following command requests a list of windows, tabs and panes.
+
+```sh
+gdbus call --session --dest dev.embodied.terminal \
+  --object-path /dev/embodied/terminal/Control --method dev.embodied.terminal.Control.List
+```
+
+The same interface provides `Perform(pane, operation, value)` with three strings. Use a pane ID from `List`. Available operations are `focus`, `title`, `selection`, `visible`, `contents`, `text`, `key`, `mouse` and `action`. For example, `action` with `new_split:right` creates a split. Approved clients can subscribe to `SelectionChanged`. AppleScript, Shortcuts, Dock and Sparkle are macOS services. Linux uses D-Bus, desktop launchers and Flatpak.
 
 ## Preview implementation
 
@@ -65,7 +146,7 @@ Both packages run the Zig terminal and native GTK features without an embedded i
 - Markdown images load near the viewport. Relative paths resolve beside the document, including over SFTP. Reference images, embedded base64 images and HTML `<img>` tags work too. Web images require a click on **Load image** unless **Automatically load web images in Markdown** is enabled in **Preview Settings…**. Repeated images share a texture, and offscreen textures can be evicted and loaded again. Unavailable images retain their alternative text.
 - Markdown accepts MP4 links, embedded videos, linked posters and HTML `<video>` tags. Play opens a single inline GStreamer player for local, SSH or HTTP(S) video. Scrolling past it pauses playback. Opening another clip or closing the document releases the old player. Web posters follow the web image setting.
 - A separate native decoder uses Cairo for ordinary 8-bit PNGs and libjpeg-turbo for scaled JPEGs. Compact image previews request up to 860 × 590 pixels. Zooming reuses the encoded image to request more detail. Glycin handles animations, images with embedded color profiles or orientation metadata and other formats. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
-- PDFs scroll continuously in compact and expanded previews. The expanded reader offers previous and next page, zoom and fit width. Use the wheel, touchpad, arrow keys, Page Up, Page Down, Home or End. Ctrl with plus or minus changes zoom. Ctrl+0 fits the width. Select text and press Ctrl+C to copy it. Only explicit HTTP and HTTPS links open externally.
+- PDFs scroll continuously in compact and expanded previews. The expanded reader offers previous and next page, zoom and fit width. Use the wheel, touchpad, arrow keys, Page Up, Page Down, Home or End. Ctrl with plus or minus changes zoom. Ctrl+0 fits the width. Inside the PDF reader, select text and press Ctrl+C to copy it. Only explicit HTTP and HTTPS links open externally.
 - Both packages load the Papers GTK view and its Poppler backend in the terminal process on the first PDF request. No viewer process starts with the terminal. Local PDFs open through a read-only file descriptor. SSH documents transfer once up to the 100 MiB limit and use an anonymous memory file. Papers reads page sizes before display, renders the viewport and nearby pages on demand and manages a 48 MiB page cache target. This target does not cap total memory. The preview skips the separate document-wide annotation scan.
 - Papers has an unstable API. Both packages pin the same version and backport [the upstream form factory fix](https://github.com/GNOME/papers/commit/8a292c78d3bcf36ed542151f298478595c77a8a1). Recheck the lifetime patch on upgrades. The native test requires the document to be released after closing a view with a render queued.
 
@@ -196,48 +277,6 @@ A standalone Glycin probe traced one 970 ms frame request to a 950 ms `F_ADD_SEA
 On a GNOME X11 desktop (3840 × 2160 at 60 Hz, 5120 × 2880 X11 coordinates), XTest sent two out-and-back drags along diagonals of 860 × ±215 desktop pixels. The driver requested one motion every 2 ms and recorded X11 window positions throughout the drag. The previous preview returned to its starting point but strayed up to 1165 pixels from the path. After delegating the move to the window manager, both the expanded preview and the terminal stayed within one pixel of the path in the same test.
 
 This measures deviation from the path. A window can still lag behind the pointer along that path, particularly when input arrives faster than the display refreshes. The app begins one native move per expanded drag and does no extra work while idle.
-
-## Use the desktop app
-
-- Select a path in the terminal and press Ctrl+C or Ctrl+Shift+C. With no selection, Ctrl+C goes to the running command as usual. Clicking a plain path does not open a preview. The preview floats beside the pointer, keeping keyboard focus in the terminal. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to enlarge the preview at the original pointer location. On X11 it flips to the other side when space runs out. On Wayland the compositor positions the popup. Shrinking restores the compact card’s last position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
-- Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
-- Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
-- Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
-- In the application menu, **Check for Updates…** uses the installed Flatpak's enabled, signed origin. Native installs show package manager instructions. You can download before installing. Open the updated app separately and close the old one after saving your work. A standalone development bundle has no official update feed. Rebuild or install a newer bundle to upgrade. Keep the previous bundle for rollback. With a signed remote, use `flatpak remote-info --log REMOTE dev.embodied.terminal` and `flatpak update --user --commit=REVISION dev.embodied.terminal` to choose a retained revision.
-
-### Shell integration for SSH
-
-With the default settings, Bash, Zsh, Fish and Nushell load the integration automatically. In Elvish, run `use ghostty-integration` before connecting. The SSH wrapper registers the connection so previews and uploads can reuse it. Running `/usr/bin/ssh` directly bypasses that step. The pane can still show the host name even when transfers are unavailable.
-
-GTK watches each pane's private registration directory. The wrapper checks its foreground process group before publishing the badge. Removing the registration clears it. For clients that bypass the wrapper, entering raw mode can trigger one local process lookup. Other raw-mode applications can trigger that lookup too. No periodic host command runs to maintain the badge. Transfers independently verify the foreground job and session ID.
-
-### Optional settings
-
-The release reads `~/.var/app/dev.embodied.terminal/config/ghostty/config.ghostty`. The context menu saves preview preferences under `config/embodied-terminal/` in the same app directory. These example bindings are optional.
-
-```ini
-window-save-state = always
-undo-timeout = 30s
-keybind = ctrl+f2=toggle_quick_terminal
-keybind = ctrl+f3=toggle_secure_input
-keybind = ctrl+f6=undo
-keybind = ctrl+f7=redo
-```
-
-Timed undo keeps a closed terminal alive until the timeout. Restoring a saved layout starts new shells in the saved directories. Temporary titles, old processes and SSH connections do not survive an application restart.
-
-GTK private input pauses clipboard previews, restricts automation and requests private input from the input method. Linux cannot guarantee macOS Secure Keyboard Entry. X11 placement, floating and resize increments depend on window manager support. On Wayland, layer shell enables edge placement. For immediate keyboard capture there, set `quick-terminal-keyboard-interactivity = exclusive`. GNOME controls the position and stacking of its regular auto-hiding window. Global hotkeys require desktop support.
-
-### Desktop automation
-
-Enable `gtk-automation = true` and `gtk-single-instance = true`, restart the app and focus a pane. A caller on the session bus must receive approval. A grant lasts for the life of that connection and can expose terminal output and permit command execution. The following command requests a list of windows, tabs and panes.
-
-```sh
-gdbus call --session --dest dev.embodied.terminal \
-  --object-path /dev/embodied/terminal/Control --method dev.embodied.terminal.Control.List
-```
-
-The same interface provides `Perform(pane, operation, value)` with three strings. Use a pane ID from `List`. Available operations are `focus`, `title`, `selection`, `visible`, `contents`, `text`, `key`, `mouse` and `action`. For example, `action` with `new_split:right` creates a split. Approved clients can subscribe to `SelectionChanged`. AppleScript, Shortcuts, Dock and Sparkle are macOS services. Linux uses D-Bus, desktop launchers and Flatpak.
 
 ## Run the Linux checks
 

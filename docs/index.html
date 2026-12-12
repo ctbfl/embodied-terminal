@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Embodied Terminal</title>
-<meta name="description" content="A native macOS terminal for robotics research. Copy a path on an SSH machine and the rollout, image or note opens next to your cursor.">
+<meta name="description" content="A native terminal for robotics research on macOS and Linux. Copy a path on an SSH machine and the rollout, image or note opens next to your cursor.">
 <meta property="og:title" content="Embodied Terminal">
 <meta property="og:description" content="See what your robot did without leaving the terminal.">
 <meta property="og:image" content="https://raw.githubusercontent.com/ctbfl/embodied-terminal/main/docs/media/social-card.png">
@@ -42,11 +42,11 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 </style>
 <header class="top">
 <div class="in">
-<nav aria-label="Main"><b><img src="media/icon.png" alt="">Embodied Terminal</b><a href="#features">Features</a><a href="#ssh">SSH setup</a><a href="#build">Build</a><a href="https://github.com/ctbfl/embodied-terminal">GitHub</a></nav>
+<nav aria-label="Main"><b><img src="media/icon.png" alt="">Embodied Terminal</b><a href="#features">Features</a><a href="#ssh">SSH setup</a><a href="#film">Demo</a><a href="#build">Get started</a><a href="https://github.com/ctbfl/embodied-terminal">GitHub</a></nav>
 <div class="lead">
 <h1>See what your robot did without leaving the terminal.</h1>
-<div><p>Embodied Terminal is a native macOS terminal for robotics research. Copy a file path on any machine you reach over SSH, and the rollout, image or note opens next to your cursor.</p>
-<div class="acts"><a class="cta" href="https://github.com/ctbfl/embodied-terminal/releases/latest">Download for Apple Silicon</a><a class="cta alt" href="#film">Watch the demo</a></div></div>
+<div><p>Embodied Terminal is a native terminal for robotics research on macOS and Linux. Copy a file path on any machine you reach over SSH, and the rollout, image or note opens next to your cursor.</p>
+<div class="acts"><a class="cta" href="https://github.com/ctbfl/embodied-terminal/releases/latest">macOS · Apple Silicon</a><a class="cta alt" href="#linux">Linux · DEB and Flatpak</a></div></div>
 </div>
 
 <style>
@@ -98,7 +98,7 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 <div class="cb" id="cb"></div>
 </div>
 </div>
-<div class="hint"><p><strong>Try it.</strong> Click a path above to copy it, as you would with ⌘C in the app.</p>
+<div class="hint"><p><strong>Try it.</strong> Click a path above. In the terminal, select the path and press ⌘C on macOS or Ctrl+Shift+C on Linux.</p>
 <div class="file" id="file" role="button" tabindex="0" draggable="true"><svg viewBox="0 0 58 72" aria-hidden="true"><path d="M4 2h34l16 16v50a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z" fill="#fff" stroke="#8aa3ba" stroke-width="3"/><path d="M13 34h24M13 46h32M13 58h20" stroke="#3ecf9e" stroke-width="5" stroke-linecap="round"/></svg><span>calib_dec06.yaml<small>Drag it into the terminal, or click to upload it.</small></span></div></div>
 <p class="note">This demo runs in your browser with sample data. The robot footage was simulated in MuJoCo.</p>
 </div>
@@ -113,17 +113,17 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 <main>
 <section class="feat in" id="features">
 <div class="ft"><div><h2>Open a remote file by copying its path</h2>
-<p>Your agent prints a path on the training server. Select it, press ⌘C, and the file opens in a small card beside your cursor. Keyboard focus stays in the terminal.</p>
-<dl class="fmt"><dt>Video</dt><dd>MP4, MOV, M4V</dd><dt>Images</dt><dd>PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP</dd><dt>Documents</dt><dd>PDF, and Markdown with LaTeX display formulas</dd><dt>Audio</dt><dd>MP3, WAV, M4A, AIFF</dd></dl></div>
+<p>Your agent prints a path on the training server. Select it and press <strong>⌘C</strong> on macOS or <strong>Ctrl+Shift+C</strong> on Linux. The file opens beside your pointer. Keyboard focus stays in the terminal.</p>
+<dl class="fmt"><dt>Video</dt><dd>MP4, MOV, M4V</dd><dt>Images</dt><dd>PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP</dd><dt>Documents</dt><dd>PDF, Markdown with LaTeX, text and code</dd><dt>Audio</dt><dd>MP3, WAV, M4A, AIFF</dd></dl></div>
 <figure><img class="shot" src="media/notes.png" width="2160" height="1176" loading="lazy" alt="A Markdown note from gpu-lab with a rendered formula, open beside the copied path"></figure></div>
 
 <div class="ft rev"><div><h2>Zoom in until you find the failure</h2>
 <p>Expand an image to zoom and pan over the original pixels. Here the gap beside the peg shows that it missed the hole.</p>
-<p>When you want to keep a file, save a copy of the original to your Mac from the same window.</p></div>
+<p>Save a local copy of the original file from the same window.</p></div>
 <figure><img class="shot" src="media/zoom.png" width="2160" height="1176" loading="lazy" alt="An expanded contact image zoomed in on the gap between the peg and the hole"></figure></div>
 
 <div class="ft"><div><h2>Drop a file to send it to that machine</h2>
-<p>Drag files from Finder onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in, and Tab completes remote folders.</p>
+<p>Drag files from your file manager onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in, and Tab completes remote folders.</p>
 <p>When the upload finishes, copy the remote paths and paste them to your agent. An upload never replaces a file that is already there.</p></div>
 <figure><img class="shot" src="media/upload.png" width="2160" height="1176" loading="lazy" alt="The upload sheet with a remote directory on gpu-lab filled in"></figure></div>
 
@@ -136,7 +136,7 @@ nav a{color:var(--ink);text-decoration:none;font-weight:500;padding:9px 0}nav a:
 #film{background:var(--ink);color:#fff;padding:clamp(56px,7vw,96px) 0}#film h2{margin-bottom:28px}#film video{width:100%;display:block;border-radius:14px;aspect-ratio:16/9;background:#cfe7ff}
 #ssh{background:var(--ice);padding:clamp(64px,8vw,104px) 0}.sg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px 64px;margin-top:36px}.ways{width:100%;border-collapse:collapse;align-self:start;text-align:left}.ways th,.ways td{padding:17px 12px 17px 0;border-bottom:1px solid #8fbde6;font-weight:400}.ways thead th{padding-top:0;padding-bottom:12px;font-size:15px;color:#1d2f42;vertical-align:bottom}.ways tbody th{font-weight:700;font-size:18px}.ways a{display:inline-block;text-decoration:none;background:var(--ink);color:#fff;border-radius:7px;padding:4px 12px;margin:-4px 0;font-weight:600}.ways a:hover{background:#2a2d31}#ssh pre{font-size:14px}.code>span{position:absolute;left:20px;top:15px;font-size:15px;font-weight:600}@media(max-width:560px){.ways th,.ways td{padding-right:8px;font-size:15px}.ways tbody th{font-size:15px}.ways thead th{font-size:14px}.ways a{padding:4px 8px}}.sg p{color:#1d2f42}
 .code{position:relative;background:var(--ink);color:#e8edf1;border-radius:12px;margin:0 0 16px}.code pre{margin:0;padding:22px 20px;overflow-x:auto;font:14.5px/1.7 var(--mono);font-variant-ligatures:none}.code button{position:absolute;right:10px;top:10px;border:0;border-radius:7px;background:#3a3f45;color:#fff;font-size:14px;min-height:34px;padding:0 12px}.code.t pre{padding-top:54px}
-#build{padding:clamp(64px,8vw,104px) 0}
+#build{padding:clamp(64px,8vw,104px) 0}#build h3{font-size:22px}#build p+p,#ssh h2+p{margin-top:12px}#build .sg+p{margin-top:32px;padding-top:22px;border-top:1px solid var(--line)}
 footer{background:var(--ink);color:#c9d3dc;padding:44px 0;font-size:15px}footer .in{display:grid;grid-template-columns:auto minmax(0,1fr);gap:24px;align-items:center}footer img{width:72px}footer a{color:#8cc4ff}
 @media(max-width:860px){.sg{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -144,8 +144,9 @@ footer{background:var(--ink);color:#c9d3dc;padding:44px 0;font-size:15px}footer 
 <video controls playsinline preload="none" poster="media/demo-poster.jpg" src="media/demo.mp4" aria-label="Silent captioned demo of previews, uploads and panes"></video></div></section>
 
 <section id="ssh"><div class="in"><h2>It uses the SSH config you already have</h2>
+<p>Run <code>ssh your-host</code> in a pane. File previews and uploads use that connection and require SFTP on the destination.</p>
 <div class="sg"><table class="ways">
-<thead><tr><th scope="col">Connection</th><th scope="col">Server key on your Mac</th><th scope="col">Jump host</th><th scope="col">What to do</th></tr></thead>
+<thead><tr><th scope="col">Connection</th><th scope="col">Server key on your computer</th><th scope="col">Jump host</th><th scope="col">What to do</th></tr></thead>
 <tbody><tr><th scope="row">Direct</th><td>Yes</td><td>No</td><td>Nothing</td></tr>
 <tr><th scope="row">ProxyJump</th><td>Yes</td><td>Yes</td><td>Nothing</td></tr>
 <tr><th scope="row">Gateway login</th><td>No</td><td>Yes</td><td><a href="#gateway-config">Add this config</a></td></tr></tbody></table>
@@ -153,18 +154,20 @@ footer{background:var(--ink);color:#c9d3dc;padding:44px 0;font-size:15px}footer 
   HostName &lt;gateway-address&gt;
   RequestTTY force
   RemoteCommand exec ssh -t -o BatchMode=yes &lt;target-server&gt;</code></pre></div>
-<p>Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way.</p></div></div></div></section>
+<p>Your computer must reach the gateway over SSH without a password, and the gateway must reach the target server the same way.</p></div></div></div></section>
 
-<section id="build"><div class="in"><h2>Build it on your Mac</h2>
-<div class="sg"><div><p>Download the Apple Silicon installer from <a href="https://github.com/ctbfl/embodied-terminal/releases">GitHub Releases</a>. Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0.</p>
-<p style="margin-top:12px">Copied media paths are previewed automatically. You can change this under <strong>Settings → Media Preview</strong>.</p>
-<p style="margin-top:12px">Your Ghostty themes, fonts and key bindings use the same configuration options. The <a href="https://ghostty.org/docs">Ghostty documentation</a> covers them.</p></div>
-<div><div class="code t"><button data-copy>Copy</button><pre><code>git clone https://github.com/ctbfl/embodied-terminal.git
-cd embodied-terminal
-zig build -Demit-macos-app=false -Doptimize=ReleaseFast
-macos/build.nu --configuration ReleaseLocal
-open "macos/build/ReleaseLocal/Embodied Terminal.app"</code></pre></div>
-<p>If Xcode reports that the Metal Toolchain is missing, run <code>xcodebuild -downloadComponent MetalToolchain</code> first.</p></div></div></div></section>
+<section id="build"><div class="in"><h2>Get started on macOS or Linux</h2>
+<div class="sg">
+<div id="macos"><h3>macOS · Apple Silicon</h3>
+<p>Download the <a href="https://github.com/ctbfl/embodied-terminal/releases/latest">Apple Silicon DMG</a>, open it and drag Embodied Terminal into Applications.</p>
+<p>Use <strong>Settings → Media Preview</strong> to change which files open when you copy a path.</p>
+<p><a href="https://github.com/ctbfl/embodied-terminal#macos-builds">Build the macOS app from source</a></p></div>
+<div id="linux"><h3>Linux · x86-64</h3>
+<p>Choose the native <a href="https://github.com/ctbfl/embodied-terminal/blob/main/docs/ubuntu-parity.md#native-ubuntu-2604-package">DEB for Ubuntu 26.04</a> or the <a href="https://github.com/ctbfl/embodied-terminal/blob/main/docs/ubuntu-parity.md#flatpak">Flatpak for Ubuntu 24.04</a>. Both guides cover building from source and installing a local package.</p>
+<p>Right-click a pane and choose <strong>Preview Settings…</strong> to change automatic previews. Use <strong>Ctrl+Shift+C</strong> to copy so an empty selection won’t interrupt a running command.</p></div>
+</div>
+<p>Both apps use <a href="https://ghostty.org/docs">Ghostty’s configuration options</a> for themes, fonts and key bindings. Web images in Markdown load when you click <strong>Load image</strong> unless you enable automatic loading in preview settings.</p>
+</div></section>
 </main>
 <footer><div class="in"><img src="media/icon.png" alt=""><p>Embodied Terminal is open source under <a href="https://github.com/ctbfl/embodied-terminal/blob/main/LICENSE">GPL-3.0-or-later</a>. It is an independent fork of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a> and is not affiliated with the Ghostty project. Ghostty retains its <a href="https://github.com/ctbfl/embodied-terminal/blob/main/LICENSES/Ghostty-MIT.txt">MIT license</a>. The robot model in the demo comes from <a href="https://github.com/google-deepmind/mujoco_menagerie">MuJoCo Menagerie</a>.</p></div></footer>
 

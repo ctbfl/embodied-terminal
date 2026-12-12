@@ -1,5 +1,9 @@
 # Developing Ghostty
 
+> For Embodied Terminal development, see the [macOS build](README.md#macos-builds)
+> and [Linux DEB and Flatpak guide](docs/ubuntu-parity.md). The following
+> notes cover upstream Ghostty.
+
 This document describes the technical details behind Ghostty's development.
 If you'd like to open any pull requests or would like to implement new features
 into Ghostty, please make sure to read our ["Contributing to Ghostty"](CONTRIBUTING.md)
