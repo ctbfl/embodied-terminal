@@ -1057,8 +1057,7 @@ static void play_clicked(GtkButton *button, EmbodiedDocument *self) {
 static void video_frame(EmbodiedDocument *self, Range *r, GtkTextIter *end, int width) {
     if (!r->frame) {
         r->frame = gtk_overlay_new();
-        gtk_widget_add_css_class(r->frame, "osd");
-        gtk_widget_add_css_class(r->frame, "card");
+        gtk_widget_add_css_class(r->frame, "markdown-video");
         gtk_widget_set_overflow(r->frame, GTK_OVERFLOW_HIDDEN);
         GtkOverlay *frame = GTK_OVERLAY(r->frame);
         r->poster = gtk_picture_new();
@@ -1185,6 +1184,7 @@ static gboolean visible_work(gpointer data) {
                 g_object_set_data(G_OBJECT(button), "resource", cached);
                 g_signal_connect_object(button, "clicked", G_CALLBACK(load_image), self, 0);
                 if (r->frame) {
+                    gtk_widget_add_css_class(button, "osd");
                     gtk_widget_set_halign(button, GTK_ALIGN_END);
                     gtk_widget_set_valign(button, GTK_ALIGN_START);
                     gtk_overlay_add_overlay(GTK_OVERLAY(r->frame), button);

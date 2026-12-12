@@ -39,6 +39,20 @@ label.url-overlay.right {
   color: var(--window-fg-color);
 }
 
+.markdown-video {
+  background-color: #1a1f26;
+  border-radius: 12px;
+}
+
+.markdown-video > label {
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.markdown-video > button.text-button {
+  margin: 6px;
+}
+
 window.floating-preview {
   background-color: transparent;
 }
