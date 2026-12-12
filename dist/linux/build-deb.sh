@@ -11,7 +11,7 @@ stage="$out/stage"
 pkg="$out/package"
 private="$pkg/usr/lib/embodied-terminal"
 arch=$(dpkg --print-architecture)
-version=0.1.1~dev.linux6
+version=0.1.1~dev.linux7
 pkg-config --print-errors --atleast-version=4.18 gtk4
 pkg-config --print-errors --atleast-version=1.7 libadwaita-1
 
@@ -96,7 +96,8 @@ Section: x11
 Priority: optional
 Maintainer: Embodied Terminal contributors <embodied-terminal@users.noreply.github.com>
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
-Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libadwaita-1-0 (>= 1.7),
+Depends: libc6 (>= 2.43), libgtk-4-1 (>= 4.18), libpango-1.0-0 (>= 1.56),
+ libadwaita-1-0 (>= 1.7),
  libgtk4-layer-shell0, libgtksourceview-5-0, libxml2-16,
  libegl1, libx11-6, libwayland-client0, libjson-glib-1.0-0, libsoup-3.0-0,
  libglycin-gtk4-2-0, glycin-loaders, libturbojpeg0, libpoppler-glib8t64,

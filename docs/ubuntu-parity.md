@@ -13,7 +13,7 @@ The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux6_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux7_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
@@ -59,6 +59,7 @@ The Flatpak can read your home directory, access the network and devices for ter
 Both packages run the Zig terminal and native GTK features without an embedded interpreter or web view. Python is used by development tools, including the Blueprint compiler and desktop test driver.
 
 - Plain text uses GtkTextView with undo disabled. Code uses GtkSourceView with line numbers in the expanded view. Complete source files up to 256 KiB get syntax highlighting. The preview reads up to 1 MiB of text or code and 4 MiB of Markdown. Saving a copy uses the original file.
+- Markdown uses the bundled Noto Sans SC variable font for Chinese and Latin text. Code keeps the system monospace font with Noto Sans SC as a fallback. The reader loads its own Pango font map on the parsing worker. The terminal and plain text view keep their existing fonts. The font and its SIL Open Font License ship together in `share/ghostty/fonts`.
 - MD4C parses Markdown on a worker. Pango measures table cells. Long plain cells wrap, and wide text tables scroll horizontally. Tables with embedded pictures or math remain in the main text buffer. Fenced code is highlighted one visible block at a time, up to 32 KiB per block and 256 KiB per document. Lasem renders a subset of TeX. Unsupported expressions remain readable as source.
 - Markdown images load automatically near the viewport. Relative paths resolve beside the document, including over SFTP. HTTP and HTTPS images contact their servers directly, including when a clipboard path triggers the preview. Raw HTML stays text. Repeated images share a texture, and offscreen textures can be evicted and loaded again. Unavailable images retain their alternative text.
 - A separate native decoder uses Cairo for ordinary 8-bit PNGs, libjpeg-turbo for scaled JPEGs and Poppler for PDF pages. Compact previews request up to 860 × 590 pixels. Zooming reuses the encoded image to request more detail. Glycin handles animations, images with embedded color profiles or orientation metadata and other formats. One open PDF keeps one decoder and reuses it across page turns. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
