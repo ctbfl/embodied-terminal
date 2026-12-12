@@ -9,11 +9,11 @@ Both packages run the same GTK terminal and use the host shell and OpenSSH. Inst
 | Ubuntu 26.04 amd64 | Native `.deb` | `embodied-terminal` | APT or a newer local package |
 | Ubuntu 24.04 amd64 and other compatible Flatpak hosts | Flatpak with the GNOME 50 runtime | `flatpak run dev.embodied.terminal` | Configured Flatpak origin or a newer local bundle |
 
-The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
+The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. The Papers 50 reader uses libadwaita 1.8 or later and Poppler 25.07 or later for the native GTK 4 PDF view. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux9_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux11_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
@@ -22,11 +22,11 @@ sudo apt install build-essential curl pkg-config cmake meson ninja-build gettext
   libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
   libxml2-dev libxml2-utils libbz2-dev python3-gi gir1.2-adw-1 \
   libjson-glib-dev libsoup-3.0-dev libglycin-gtk4-2-dev libgstreamer-plugins-base1.0-dev \
-  libpoppler-glib-dev libturbojpeg0-dev
+  libpoppler-glib-dev libturbojpeg0-dev libexempi-dev appstream desktop-file-utils patch
 dist/linux/build-deb.sh
 ```
 
-The script verifies and builds Blueprint 0.20.4, MD4C 0.6 and Lasem in its output directory. MD4C and Lasem ship as private libraries. Ubuntu’s MD4C 0.5.2 shifts Markdown table cells when the first column is empty. The last line reports the path to the resulting `.deb`.
+The script verifies and builds Blueprint 0.20.4, MD4C 0.6, Lasem and Papers 50.3 in its output directory. MD4C, Lasem and the PDF reader ship as private libraries. Ubuntu’s MD4C 0.5.2 shifts Markdown table cells when the first column is empty. The last line reports the path to the resulting `.deb`.
 
 ### Flatpak
 
@@ -63,8 +63,10 @@ Both packages run the Zig terminal and native GTK features without an embedded i
 - The native reader follows the heading scale and spacing of [GitHub Markdown](https://github.com/sindresorhus/github-markdown-css) and the [VS Code Markdown preview](https://github.com/microsoft/vscode/blob/main/extensions/markdown-language-features/media/markdown.css). AdwClampScrollable centers the reading column. GTK paints separators and code backgrounds behind the visible text, keeping them out of copied selections. A wide table rejoins the selection when the window has room.
 - MD4C parses Markdown on a worker. Pango measures table cells. Long plain cells wrap, and wide text tables scroll horizontally. Tables with embedded pictures or math remain in the main text buffer. Fenced code is highlighted one visible block at a time, up to 32 KiB per block and 256 KiB per document. Lasem renders a subset of TeX. Unsupported expressions remain readable as source.
 - Markdown images load automatically near the viewport. Relative paths resolve beside the document, including over SFTP. HTTP and HTTPS images contact their servers directly, including when a clipboard path triggers the preview. Raw HTML stays text. Repeated images share a texture, and offscreen textures can be evicted and loaded again. Unavailable images retain their alternative text.
-- A separate native decoder uses Cairo for ordinary 8-bit PNGs, libjpeg-turbo for scaled JPEGs and Poppler for PDF pages. Compact image previews request up to 860 × 590 pixels. Zooming reuses the encoded image to request more detail. Glycin handles animations, images with embedded color profiles or orientation metadata and other formats. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
-- PDFs scroll continuously in the compact and expanded previews. Use the wheel, touchpad, arrow keys, Page Up, Page Down, Home or End. The expanded reader also has previous and next page buttons. Local PDFs open through a read-only file descriptor. SSH documents are transferred once up to the 100 MiB limit so the reader can release the connection. One Poppler process renders visible pages and up to one neighbor on each side. A jump replaces pending work after the current request finishes. The reader limits raster edges to 2,048 pixels and the page index to one million pages.
+- A separate native decoder uses Cairo for ordinary 8-bit PNGs and libjpeg-turbo for scaled JPEGs. Compact image previews request up to 860 × 590 pixels. Zooming reuses the encoded image to request more detail. Glycin handles animations, images with embedded color profiles or orientation metadata and other formats. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
+- PDFs scroll continuously in compact and expanded previews. The expanded reader offers previous and next page, zoom and fit width. Use the wheel, touchpad, arrow keys, Page Up, Page Down, Home or End. Ctrl with plus or minus changes zoom. Ctrl+0 fits the width. Select text and press Ctrl+C to copy it. Only explicit HTTP and HTTPS links open externally.
+- Both packages load the Papers GTK view and its Poppler backend in the terminal process on the first PDF request. No viewer process starts with the terminal. Local PDFs open through a read-only file descriptor. SSH documents transfer once up to the 100 MiB limit and use an anonymous memory file. Papers reads page sizes before display, renders the viewport and nearby pages on demand and manages a 48 MiB page cache target. This target does not cap total memory. The preview skips the separate document-wide annotation scan.
+- Papers has an unstable API. Both packages pin the same version and backport [the upstream form factory fix](https://github.com/GNOME/papers/commit/8a292c78d3bcf36ed542151f298478595c77a8a1). Recheck the lifetime patch on upgrades. The native test requires the document to be released after closing a view with a render queued.
 
 ## Performance review
 
@@ -144,6 +146,12 @@ A GTK benchmark on Xvfb opened an 82,720-byte Markdown document with 32 Python c
 
 The native build also pipelines SFTP reads and writes, interrupts pending I/O on cancellation and releases a static file's channel after reading it. The application still needs physical Wayland and GPU measurements, including frame time and power use.
 
+### PDF preview measurements
+
+The release terminal on X11 with an RTX 5090 did not map Papers, Poppler, Exempi or the PDF module at startup. Opening a 12-page bilingual PDF in the expanded 2160 × 1520 preview raised process PSS from 166 to 264 MiB. A sample after closing showed 242 MiB with the file descriptor closed. This was one interactive run. The figures include GTK, the display driver and allocator retention. The application keeps the loaded GTK types resident. The 48 MiB page cache target is only one part of this cost.
+
+In an isolated software-rendered GTK test on Wayland, a 135,445,972-byte PDF with 10,000 pages took 71 ms to load its metadata in a fresh process. This excludes first paint. The Papers job log showed four pages rendered on opening and four more after jumping to the last page. Zooming and 80 rapid scroll position changes brought the total to 20. A further idle second started no jobs. A separate allocator diagnostic after a long document closed reduced PSS from 100 to 34 MiB with a process-wide trim. The terminal does not force allocator trims. The release tests check the lifetime of the actual document and the colors rendered on the first, second and last pages.
+
 ### Markdown font measurements
 
 An isolated Xwayland session used an AMD integrated GPU and the GNOME 50 Flatpak runtime. A 701-byte Chinese and English article had three headings, a table, inline code and a fenced Python block. Each trial opened a new 750 × 480 GTK window and waited for it to settle before passing the article to the reader. Timing ended at the first GTK `after-paint` with text. This excludes clipboard handling, file reads, window creation and display scanout.
@@ -177,7 +185,7 @@ This measures deviation from the path. A window can still lag behind the pointer
 
 ## Use the desktop app
 
-- Select a path in the terminal and press Ctrl+Shift+C. The preview floats beside the pointer, keeping keyboard focus in the terminal. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to enlarge the preview at the original pointer location. On X11 it flips to the other side when space runs out. On Wayland the compositor positions the popup. Shrinking restores the compact card’s last position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
+- Select a path in the terminal and press Ctrl+C or Ctrl+Shift+C. With no selection, Ctrl+C goes to the running command as usual. Clicking a plain path does not open a preview. The preview floats beside the pointer, keeping keyboard focus in the terminal. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to enlarge the preview at the original pointer location. On X11 it flips to the other side when space runs out. On Wayland the compositor positions the popup. Shrinking restores the compact card’s last position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
 - Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
 - Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
 - Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
@@ -219,7 +227,7 @@ The same interface provides `Perform(pane, operation, value)` with three strings
 
 ## Run the Linux checks
 
-The Ubuntu workflow builds both packages and tests the GTK desktop on each. Native tests cover the file rules, syntax highlighting, wide table layout, image eviction and reload, PNG transparency, PNG and JPEG scaling, continuous PDF scrolling across mixed page sizes, jumps and texture eviction. Desktop tests verify automatic HTTP fetching, deduplication and relative Markdown pictures over SFTP. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
+The Ubuntu workflow builds both packages and tests the GTK desktop on each. Native tests cover the file rules, syntax highlighting, wide table layout, image eviction and reload, PNG transparency, PNG and JPEG scaling, continuous PDF scrolling across mixed page sizes, zoom, text copying, rendered page colors and document release. Desktop tests verify automatic HTTP fetching, deduplication and relative Markdown pictures over SFTP. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
 
 ```sh
 sudo apt install openssh-server tmux dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
