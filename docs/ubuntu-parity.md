@@ -9,18 +9,20 @@ Both packages run the same GTK terminal and use the host shell and OpenSSH. Inst
 | Ubuntu 26.04 amd64 | Native `.deb` | `embodied-terminal` | APT or a newer local package |
 | Ubuntu 24.04 amd64 and other compatible Flatpak hosts | Flatpak with the GNOME 50 runtime | `flatpak run dev.embodied.terminal` | Configured Flatpak origin or a newer local bundle |
 
-The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs, including Python 3.14. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
+The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 ships GTK 4.14 and libadwaita 1.5. Keep those system libraries intact. The native package targets Ubuntu 26.04 and its library ABIs. A different Debian or Ubuntu release needs its own dependency check and build. Local builds do not configure a public update repository.
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux1_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux2_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
 ```sh
 sudo apt install build-essential curl pkg-config cmake meson ninja-build gettext patchelf flex bison \
   libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
-  libxml2-dev libxml2-utils libbz2-dev python3-dev python-gi-dev gir1.2-adw-1
+  libxml2-dev libxml2-utils libbz2-dev python3-gi gir1.2-adw-1 \
+  libjson-glib-dev libsoup-3.0-dev libglycin-gtk4-2-dev libgstreamer-plugins-base1.0-dev \
+  libpoppler-glib-dev libturbojpeg0-dev
 dist/linux/build-deb.sh
 ```
 
@@ -31,11 +33,11 @@ The script verifies and builds Blueprint 0.20.4, MD4C 0.6 and Lasem in its outpu
 The Flatpak uses GTK, the GNOME 50 runtime and the host's shell and OpenSSH. On Ubuntu 24.04 install the prerequisites and configure Flathub for your user account.
 
 ```sh
-sudo apt install flatpak flatpak-builder appstream-compose openssh-client poppler-utils
+sudo apt install flatpak flatpak-builder appstream-compose openssh-client
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 ```
 
-If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-ubuntu2404-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, MD4C, Lasem and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
+If you have a local bundle, install it with `flatpak install --user --bundle ./Embodied-Terminal-x86_64.flatpak`. Otherwise build from the repository root. The manifest fetches Zig 0.17.1, MD4C, Lasem and the other pinned dependencies. The manifest filename comes from Ghostty. The installed app has its own desktop ID.
 
 ```sh
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
@@ -43,18 +45,23 @@ mkdir -p "$out"
 export TMPDIR="$out"
 flatpak-builder --user --install-deps-from=flathub --state-dir="$out/state" \
   --repo="$out/repo" "$out/app" flatpak/com.mitchellh.ghostty.yml
-flatpak build-bundle "$out/repo" "$out/Embodied-Terminal-ubuntu2404-x86_64.flatpak" \
+flatpak build-bundle "$out/repo" "$out/Embodied-Terminal-x86_64.flatpak" \
   dev.embodied.terminal stable
-flatpak install --user --bundle "$out/Embodied-Terminal-ubuntu2404-x86_64.flatpak"
+flatpak install --user --bundle "$out/Embodied-Terminal-x86_64.flatpak"
 ```
 
 Start it from the application launcher or run `flatpak run dev.embodied.terminal`. For a separate debug installation use `flatpak/com.mitchellh.ghostty-debug.yml`, app ID `dev.embodied.terminal-debug` and branch `tip`. The executable inside the package remains `ghostty`.
 
-The Flatpak has read access to your home directory, device access for terminals and graphics, and permission to launch host commands. Shells and SSH run with your user permissions. Install only builds you trust. PDF previews require the host's `pdftocairo` from `poppler-utils`. The runtime's installed codecs determine media support.
+The Flatpak can read your home directory, access the network and devices for terminals and graphics, and launch host commands. Shells and SSH run with your user permissions. Install only builds you trust. The runtime's installed codecs determine media support.
 
 ## Preview implementation
 
-GtkTextView displays plain text. GtkSourceView handles source files and syntax highlighting in Markdown code blocks. Only expanded source previews show line numbers. MD4C parses Markdown into GTK text ranges, and Lasem renders a subset of TeX as textures. Unsupported formulas can remain as source. Syntax highlighting is capped at 32 KiB per code block. The Markdown renderer accepts explicit HTTP(S) links, ignores remote images, and treats HTML as text. Only an explicit link activation in the expanded window calls the desktop URI launcher. No browser engine or JavaScript runtime is needed for preview.
+Both packages run the Zig terminal and native GTK features without an embedded interpreter or web view. Python is used by development tools, including the Blueprint compiler and desktop test driver.
+
+- Plain text uses GtkTextView with undo disabled. Code uses GtkSourceView with line numbers in the expanded view. Complete source files up to 256 KiB get syntax highlighting. The preview reads up to 1 MiB of text or code and 4 MiB of Markdown. Saving a copy uses the original file.
+- MD4C parses Markdown on a worker. Pango measures table cells. Long plain cells wrap, and wide text tables scroll horizontally. Tables with embedded pictures or math remain in the main text buffer. Fenced code is highlighted one visible block at a time, up to 32 KiB per block and 256 KiB per document. Lasem renders a subset of TeX. Unsupported expressions remain readable as source.
+- Markdown images load automatically near the viewport. Relative paths resolve beside the document, including over SFTP. HTTP and HTTPS images contact their servers directly, including when a clipboard path triggers the preview. Raw HTML stays text. Repeated images share a texture, and offscreen textures can be evicted and loaded again. Unavailable images retain their alternative text.
+- Glycin handles images and animations. A separate native decoder uses libjpeg-turbo for scaled JPEGs and Poppler for PDF pages. One open PDF keeps one decoder and reuses it across page turns. GStreamer handles audio and video, including seekable reads over the existing SSH session. Playback updates pause when the preview is hidden.
 
 ## Performance review
 
@@ -75,18 +82,64 @@ With clipboard notifications disabled, the following runs used one fresh process
 | --- | --- | --- | --- |
 | Copy only | +6.31 MiB | +1.60 MiB | +1.60 MiB |
 | Earlier GtkSourceView text preview | +15.08 MiB | +12.68 MiB | +10.77 MiB |
-| Current GtkTextView text preview | +7.18 MiB | +6.05 MiB | +8.09 MiB |
+| GtkTextView with the previous Python bridge | +7.18 MiB | +6.05 MiB | +8.09 MiB |
 
-The variation warrants more samples before attributing an exact cost to a widget. Separately, an isolated GTK harness called the application's Python initializer after initializing libadwaita. Across three fresh processes, the median increase was 21.16 MiB PSS and 12.87 MiB private dirty memory. This includes CPython, the GTK bindings and pane imports. It occurs once per application process before the first preview.
+The variation warrants more samples before attributing an exact cost to a widget. Separately, an isolated GTK harness called the application's Python initializer after initializing libadwaita. Across three fresh processes, the median increase was 21.16 MiB PSS and 12.87 MiB private dirty memory. This includes CPython, the GTK bindings and pane imports. The previous build paid that cost once per application process before the first preview.
 
 Startup and slow frames still need investigation. In five launches after warmup the baseline and native Markdown builds had median first frames of 2.73 s and 5.41 s. In 90 keystrokes per build, the 95th percentile time from key injection to a changed pixel was 22.71 ms and 25.89 ms. Both had outliers over 900 ms under software rendering.
 
-### Remaining work
+### Native build measurements
 
-1. Remove synchronous CPython and PyGObject initialization from first-pane creation. The normal PTY and renderer remain in Zig. The existing desktop feature bridge still incurs interpreter, event callback and error-handling costs.
-2. Bound pending clipboard reads, background threads, decoded image pixels, undo history and media shutdown latency. PDF pages currently require individual Poppler processes. GTK still lays out the rendered document on its main thread.
-3. Pipeline SFTP writes and interrupt blocked reads on cancellation. In a simulated 40 ms reply test, 1 MiB required 32 sequential writes and 1.283 seconds. This measures the protocol loop in isolation.
-4. Measure layout persistence, automation lock duration during scrollback copies, Wayland behavior, driver-specific frame times and energy use on physical hardware. Validate the two update channels separately.
+The following run alternated three release builds under Xvfb with software rendering. The baseline precedes the feature port, the bridge build has native Markdown with embedded Python, and the native build includes the new C desktop features. There were five measured starts per build after warmup, plus 90 injected keys per build. Some runs overlapped compilation or other GUI tests. PSS depends on which other processes share the mapped libraries. Use private dirty memory to compare allocations less affected by this variation.
+
+| Measurement | Baseline | Python bridge | Native |
+| --- | ---: | ---: | ---: |
+| Median first terminal frame | 4.24 s | 3.52 s | 3.27 s |
+| Median process PSS | 208.89 MiB | 231.83 MiB | 194.26 MiB |
+| Median private dirty memory | 134.30 MiB | 148.62 MiB | 135.54 MiB |
+| Median key to PTY | 0.172 ms | 0.183 ms | 0.189 ms |
+| 95th percentile key to PTY | 0.367 ms | 0.273 ms | 0.320 ms |
+| Median key to pixel | 18.32 ms | 18.26 ms | 18.33 ms |
+| 95th percentile key to pixel | 34.36 ms | 20.64 ms | 25.79 ms |
+
+The native process saved 13.08 MiB of private dirty memory relative to the bridge. Median key-to-pixel time barely changed. The 95th percentile increased by 5.15 ms against the bridge on this run. Each of three six-second idle samples for the native build recorded zero host commands with both one and four panes. The application still used some CPU under software rendering. The median was 2.33% of one core with one pane and 1.50% with four. The samples are too short to rank pane counts.
+
+### Input latency after packaging
+
+After the builds and desktop tests finished, the same probe used a fresh Xvfb display and three runs of 100 keys per build. It injected a key, recorded when a process on the PTY received it and sampled a pixel until the terminal changed color. The final package includes the table height correction.
+
+| Timing | Baseline | Python bridge | Native |
+| --- | ---: | ---: | ---: |
+| Median key to PTY | 0.166 ms | 0.161 ms | 0.181 ms |
+| 95th percentile key to PTY | 0.261 ms | 0.260 ms | 0.267 ms |
+| Median key to pixel | 18.35 ms | 18.33 ms | 18.34 ms |
+| 95th percentile key to pixel | 19.62 ms | 21.49 ms | 67.78 ms |
+| Slowest key to pixel | 1218.62 ms | 1035.47 ms | 1048.89 ms |
+
+The native build had a worse 95th percentile on this run. All three builds had occasional delays above one second, even though every PTY receipt was under half a millisecond. Mesa reported software presentation on this display.
+
+A second run rotated the launch order, restricted the harness to logical CPUs 0–5 and 16–21 and set `LP_NUM_THREADS=2` for the application. It again used 300 keys per build. These are benchmark settings only.
+
+| Timing | Baseline | Python bridge | Native |
+| --- | ---: | ---: | ---: |
+| 95th percentile key to PTY | 0.214 ms | 0.201 ms | 0.212 ms |
+| Median key to pixel | 18.31 ms | 18.17 ms | 18.17 ms |
+| 95th percentile key to pixel | 19.74 ms | 19.26 ms | 21.34 ms |
+| Slowest key to pixel | 366.71 ms | 751.80 ms | 582.55 ms |
+
+The gap narrowed but the native build still had the highest 95th percentile. The runs changed multiple variables. They cannot identify a single cause or predict latency under hardware acceleration. Investigate the slow frames on a physical display before claiming a typing latency improvement.
+
+### Native preview measurements
+
+A GTK benchmark on Xvfb opened an 82,720-byte Markdown document with 32 Python code blocks. Each build ran one warmup and seven measured opens. The clock started when the widget received Markdown. The first frame is the GTK frame clock’s first `after-paint` with content. The highlighted frame is the first one with syntax tags on the initial code block. These times exclude the file read, clipboard and display hardware.
+
+| Median | Previous build | Native build |
+| --- | ---: | ---: |
+| Text in the GTK buffer | 129.72 ms | 1.36 ms |
+| First frame with text | 132.61 ms | 6.23 ms |
+| First frame with highlighted code | 132.62 ms | 39.71 ms |
+
+The native build also pipelines SFTP reads and writes, interrupts pending I/O on cancellation and releases a static file's channel after reading it. The application still needs physical Wayland and GPU measurements, including frame time and power use.
 
 ## Use the desktop app
 
@@ -132,11 +185,11 @@ The same interface provides `Perform(pane, operation, value)` with three strings
 
 ## Run the Linux checks
 
-The Ubuntu workflow builds both packages and tests the GTK desktop on each. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
+The Ubuntu workflow builds both packages and tests the GTK desktop on each. Native tests cover the file rules, syntax highlighting, wide table layout, image eviction and reload, JPEG scaling and PDF page changes. Desktop tests verify automatic HTTP fetching, deduplication and relative Markdown pictures over SFTP. The Flatpak job tests the native document widget in the build SDK. It runs the full Zig suite in a writable copy of the build tree, validates the desktop entry and AppStream metadata and installs the bundle. To exercise an installed release locally, use a graphical session with a session bus. From the repository root run these checks as an ordinary user.
 
 ```sh
 sudo apt install openssh-server tmux dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 \
-  python3-gi xvfb xauth xdotool x11-utils imagemagick
+  python3-gi build-essential libglib2.0-dev pkg-config xvfb xauth xdotool x11-utils imagemagick
 out="$PWD/output/$(date +%y%m%d-%H%M%S)-desktop"
 mkdir -p "$out"
 export TMPDIR="$out"
