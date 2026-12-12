@@ -11,14 +11,11 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/apprt/gtk"))
-from embodied.session import Session, Unconfirmed
-from embodied.sftp import CHUNK, SFTP, open_remote
+CHUNK = 16 * 32768
 
 
 def free_port():
@@ -114,14 +111,10 @@ def login(binary, config, alias):
             session_id, shell_pid = (v.decode() for v in report.groups())
             record = (Path(registration) / str(pid)).read_text().split("\n")
             assert record == [alias, alias, session_id, "robot" if alias == "relay" else ""], record
-            pane = Session(registration, os.readlink(f"/proc/{pid}/fd/0"))
-            assert not pane.report("a" * 32 + "@" + shell_pid)
-            assert not pane.report(session_id + "/wrong")
-            assert pane.report(session_id + "@" + shell_pid)
-            assert not pane.report(session_id + "@1")
-            assert not pane.report(session_id + "/wrong\n")
-            assert pane.report(session_id + "/home")
-            assert pane.resolve().directory == "/home"
+            def pane(*args):
+                return subprocess.check_output(
+                    [probe, registration, os.readlink(f"/proc/{pid}/fd/0"), session_id, shell_pid, *args],
+                    text=True, timeout=30)
             yield fd, session_id, pane
             os.write(fd, b"exit\n")
             deadline = time.monotonic() + 5
@@ -133,17 +126,7 @@ def login(binary, config, alias):
             os.waitpid(pid, 0)
 
 
-def unavailable(session):
-    try:
-        with SFTP(session, session.resolve()):
-            raise AssertionError("Opened an unexpected file transfer connection")
-    except ConnectionError:
-        pass
-
-
 def transfers(fd, session, directory):
-    target = session.resolve()
-    stop = Event()
     source = directory / "日志 [example] 1.txt"
     data = os.urandom(CHUNK + 17)
     source.write_bytes(data)
@@ -155,26 +138,15 @@ def transfers(fd, session, directory):
     os.write(fd, f"cd {shlex.quote(str(remote))} && echo DIR-$PWD\n".encode())
     read_until(fd, re.escape(f"DIR-{remote}".encode()))
 
-    with SFTP(session, target, stop) as channel:
-        cwd = channel.cwd()
-        assert cwd == str(remote), cwd
-        assert channel.complete("", cwd) == ["link/"]
-        assert channel.complete(".", cwd) == [".hidden/"]
-        try:
-            channel.upload(source, cwd, lambda *_: stop.set())
-        except InterruptedError:
-            stop.clear()
-        else:
-            raise AssertionError("Upload did not stop")
-        assert not list(remote.glob(".embodied-*"))
-        destination = Path(channel.upload(source, cwd, lambda *_: None))
-        assert destination.name == f"{source.stem} 2.txt"
-        assert destination.read_bytes() == data
-        assert (remote / source.name).read_bytes() == b"original"
+    session("cancel", remote, source)
+    assert not list(remote.glob(".embodied-*"))
+    destination = Path(session("upload", remote, source))
+    assert destination.name == f"{source.stem} 2.txt", destination
+    assert destination.read_bytes() == data
+    assert (remote / source.name).read_bytes() == b"original"
 
     def simultaneous_upload(_):
-        with SFTP(session, target) as channel:
-            return Path(channel.upload(source, cwd, lambda *_: None))
+        return Path(session("upload", remote, source))
 
     with ThreadPoolExecutor(2) as pool:
         paths = list(pool.map(simultaneous_upload, range(2)))
@@ -182,48 +154,30 @@ def transfers(fd, session, directory):
     assert all(p.read_bytes() == data for p in paths)
     assert not list(remote.glob(".embodied-*"))
 
-    with open_remote(session, target, destination.name, stop) as stream:
-        assert stream.read(CHUNK - 12, 100) == data[CHUNK - 12:]
-        assert stream.read(0, len(data)) == data
-        destination.rename(remote / "moved.txt")
-        destination.write_bytes(b"replacement")
-        with (remote / "saved.txt").open("xb") as output:
-            stream.copy(output)
-        assert (remote / "saved.txt").read_bytes() == data
+    session("read", remote, destination)
+    assert (remote / "saved.txt").read_bytes() == data
 
     video = remote / "large.mp4"
     with video.open("wb") as file:
         file.seek(104 * 1024 * 1024)
         file.write(b"end")
-    with open_remote(session, target, str(video), stop) as stream:
-        video.rename(remote / "moved")
-        assert stream.read(stream.size - 3, 5) == b"end"
-        for block in range(17):
-            assert stream.read(block * CHUNK, 1) == b"\0"
-        assert len(stream.cache) == 16
-        stop.set()
-        try:
-            stream.read(0, 1)
-        except InterruptedError:
-            stop.clear()
-        else:
-            raise AssertionError("Cancelled video read succeeded")
+    session("video", remote, video)
 
     # A different foreground job may be an interactive SSH session nested
     # in the remote shell. Never preview against the previous directory.
     os.write(fd, b"echo START-$$; sleep 1; echo DONE-$$\n")
     read_until(fd, rb"START-[0-9]+")
-    try:
-        with open_remote(session, target, destination.name, stop):
-            raise AssertionError("Automatic preview opened behind a foreground job")
-    except Unconfirmed:
-        pass
+    session("busy")
     read_until(fd, rb"DONE-[0-9]+")
     print("Verified remote cwd, completion, cancellation, rename, bytes, seek and cache")
 
 
 if __name__ == "__main__":
     binary, root = map(lambda p: Path(p).resolve(), sys.argv[1:])
+    probe = root / "ssh-test"
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-unix-2.0"], text=True)
+    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-o", probe,
+                    Path(__file__).with_suffix(".c"), *shlex.split(flags)], check=True)
     with servers(root) as (config, port):
         for alias in ["robot", "jump", "relay"]:
             with login(binary, config, alias) as (fd, session_id, pane):
@@ -236,7 +190,7 @@ if __name__ == "__main__":
                 moved = socket_path.with_name("unavailable")
                 socket_path.rename(moved)
                 try:
-                    unavailable(pane)
+                    pane("unavailable")
                 finally:
                     moved.rename(socket_path)
 
@@ -244,5 +198,5 @@ if __name__ == "__main__":
             print(f"{alias} reached the final server, confirmed shell and cleaned up")
     with servers(root, sftp=False) as (config, _):
         with login(binary, config, "robot") as (_, _, pane):
-            unavailable(pane)
+            pane("unavailable")
         print("Missing SFTP subsystem rejected")

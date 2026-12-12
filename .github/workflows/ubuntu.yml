@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder appstream-compose desktop-file-utils \
             dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-gi \
-            openssh-server tmux poppler-utils xvfb xauth xdotool x11-utils imagemagick
+            openssh-server tmux build-essential libglib2.0-dev pkg-config poppler-utils xvfb xauth xdotool x11-utils imagemagick
           sudo install -d -m 755 /run/sshd
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive flathub org.gnome.Sdk//50 org.gnome.Platform//50
