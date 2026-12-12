@@ -347,6 +347,35 @@ def exercise(out, fixture):
         xdo("windowfocus", "--sync", window)
     print("Verified plain text, source code, Unicode selection and empty lines")
 
+    pdf = out / "pages.pdf"
+    export = Gtk.PrintOperation(n_pages=200, export_filename=str(pdf))
+    assert export.run(Gtk.PrintOperationAction.EXPORT, None) == Gtk.PrintOperationResult.APPLY
+    click(0)
+    copy(pdf.as_uri())
+    shown(pdf.name)
+    button("Expand preview")
+    shown("Page 1 of 200")
+    reader = window_id(pdf.name)
+    xdo("windowfocus", "--sync", reader)
+    xdo("mousemove", "--window", reader, 400, 250, "click", "--repeat", 16, "--delay", 18, 5)
+    wait(lambda: not find("Page 1 of 200"), "scroll across the first PDF page")
+    xdo("key", "End")
+    shown("Page 200 of 200")
+    button("Previous page", reader)
+    shown("Page 199 of 200")
+    button("Shrink preview", reader)
+    shown("Expand preview")
+    button("Expand preview")
+    shown("Page 199 of 200")
+    reader = window_id(pdf.name)
+    xdo("windowfocus", "--sync", reader)
+    xdo("key", "Home")
+    shown("Page 1 of 200")
+    xdo("key", "Escape")
+    wait(lambda: not find("Shrink preview"), "close PDF")
+    xdo("windowfocus", "--sync", window)
+    print("Verified continuous PDF scrolling, jump to end, previous page, resize and return to top")
+
     doc = out / "example.md"
     doc.write_text("# Native preview · 你好\n\nA **bold** word, *italics* and [a link](https://example.org).\n\n"
                    "|Name|Count|\n|:---|---:|\n|中文|2|\n|Linux|42|\n\n"
@@ -476,6 +505,20 @@ def exercise(out, fixture):
         xdo("windowfocus", "--sync", window)
         click(0)
         print("Verified Markdown image resolution beside a remote document")
+
+        shutil.copyfile(pdf, remote / "remote.pdf")
+        copy("remote.pdf")
+        shown("remote.pdf")
+        button("Expand preview")
+        shown("Page 1 of 200")
+        xdo("windowfocus", "--sync", window_id("remote.pdf"))
+        xdo("key", "End")
+        shown("Page 200 of 200")
+        xdo("key", "Escape")
+        wait(lambda: not find("Shrink preview"), "close remote PDF")
+        xdo("windowfocus", "--sync", window)
+        click(0)
+        print("Verified PDF navigation over SSH")
 
         shutil.copyfile(ROOT / "docs/media/rollout-017.mp4", remote / "video.mp4")
         copy("video.mp4")
