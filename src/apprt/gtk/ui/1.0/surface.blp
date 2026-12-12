@@ -12,7 +12,7 @@ Adw.StatusPage error_page {
   };
 }
 
-Overlay terminal_page {
+Overlay terminal_content {
   focusable: false;
   focus-on-click: false;
 
@@ -276,6 +276,61 @@ Overlay terminal_page {
   }
 }
 
+Box terminal_page {
+  orientation: vertical;
+
+  Box {
+    styles ["pane-title-bar"]
+    spacing: 8;
+
+    Box {
+      styles ["pane-machine"]
+      spacing: 5;
+
+      Box {
+        styles ["pane-machine-dot"]
+        valign: center;
+      }
+
+      Label pane_machine {
+        ellipsize: middle;
+        max-width-chars: 36;
+        single-line-mode: true;
+      }
+    }
+
+    Label {
+      styles ["dim-label"]
+      label: "·";
+    }
+
+    Entry pane_title {
+      styles ["pane-title"]
+      has-frame: false;
+      width-chars: 4;
+      hexpand: true;
+      placeholder-text: _("Add title");
+      tooltip-text: _("Press Enter or click away to save the pane title");
+      accessibility {
+        label: _("Pane title");
+      }
+      activate => $pane_title_activate();
+      EventControllerFocus {
+        leave => $pane_title_leave();
+      }
+      EventControllerKey {
+        propagation-phase: capture;
+        key-pressed => $pane_title_key_pressed();
+      }
+    }
+  }
+
+  Adw.Bin {
+    vexpand: true;
+    child: terminal_content;
+  }
+}
+
 template $GhosttySurface: Adw.Bin {
   styles [
     "surface",
@@ -332,6 +387,48 @@ menu context_menu_model {
     item {
       label: _("Reset");
       action: "win.reset";
+    }
+  }
+
+  section {
+    item {
+      label: _("Set Temporary Pane Title…");
+      action: "embodied.label";
+      hidden-when: "action-missing";
+    }
+
+    item {
+      label: _("Preview Settings…");
+      action: "embodied.settings";
+      hidden-when: "action-missing";
+    }
+
+    item {
+      label: _("Upload Files…");
+      action: "embodied.upload";
+      hidden-when: "action-missing";
+    }
+
+    submenu {
+      label: _("Copy SSH Directory Tracking Command");
+
+      item {
+        label: "Bash";
+        action: "embodied.track-bash";
+        hidden-when: "action-missing";
+      }
+
+      item {
+        label: "Zsh";
+        action: "embodied.track-zsh";
+        hidden-when: "action-missing";
+      }
+
+      item {
+        label: "Fish";
+        action: "embodied.track-fish";
+        hidden-when: "action-missing";
+      }
     }
   }
 

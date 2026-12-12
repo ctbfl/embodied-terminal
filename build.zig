@@ -211,6 +211,30 @@ pub fn build(b: *std.Build) !void {
     if (config.app_runtime != .none) {
         if (config.emit_exe) {
             exe.install();
+
+            // Flatpak starts the user's shell on the host. Give the shell
+            // integrations a host-compatible copy of the SSH CLI without
+            // linking the sandbox's GTK, GL or font libraries into it.
+            if (config.flatpak and config.target.result.os.tag == .linux) {
+                const host = b.addExecutable(.{
+                    .name = "ghostty",
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("src/main_ssh.zig"),
+                        .strip = config.strip,
+                        .target = config.target,
+                        .optimize = config.optimize,
+                        .link_libc = true,
+                    }),
+                });
+                const imports = &exe.exe.root_module.import_table;
+                for (imports.keys(), imports.values()) |name, module|
+                    host.root_module.addImport(name, module);
+                const install = b.addInstallArtifact(host, .{
+                    .dest_dir = .{ .override = .{ .custom = "share/ghostty/host" } },
+                });
+                b.getInstallStep().dependOn(&install.step);
+                b.step("host-ssh", "Install the Flatpak host SSH helper").dependOn(&install.step);
+            }
             resources.install();
             if (i18n) |v| v.install();
         }

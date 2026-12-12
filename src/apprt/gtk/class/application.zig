@@ -46,6 +46,8 @@ const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialo
 const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
 const OpenURI = @import("../portal.zig").OpenURI;
 const media = @import("../media.zig");
+const layout = @import("layout.zig");
+const History = @import("history.zig");
 const Overrides = @import("Overrides.zig");
 
 const log = std.log.scoped(.gtk_ghostty_application);
@@ -115,6 +117,8 @@ fn glibLogWriterFunction(
     glib_log.debug("UNKNOWN: {s}: {s}", .{ domain, message });
     return .handled;
 }
+
+extern fn embodied_action(action: [*:0]const u8) c_int;
 
 /// The primary entrypoint for the Ghostty GTK application.
 ///
@@ -194,6 +198,8 @@ pub const Application = extern struct {
         /// should exit and the application should quit. This must
         /// only be set by the main loop thread.
         running: bool = false,
+        history: History = .{},
+        original_opacity: ?f64 = null,
 
         /// True once we've told systemd that startup is complete. Reloads
         /// before then (e.g. syncing the color scheme during startup) must
@@ -455,6 +461,7 @@ pub const Application = extern struct {
     pub fn deinit(self: *Self) void {
         const alloc = self.allocator();
         const priv: *Private = self.private();
+        priv.history.clear();
         priv.config.unref();
         priv.winproto.deinit();
         priv.open_uri.deinit();
@@ -657,7 +664,18 @@ pub const Application = extern struct {
         dialog.present(parent);
     }
 
+    pub fn history(self: *Self) *History {
+        return &self.private().history;
+    }
+
+    pub fn saveLayout(self: *Self) void {
+        if (self.private().config.get().@"window-save-state" != .always) return;
+        layout.save(self) catch |err| log.err("could not save terminal layout: {t}", .{err});
+    }
+
     fn quitNow(self: *Self) void {
+        self.saveLayout();
+        self.history().clear();
         // Get all our windows and destroy them, forcing them to free.
         const list = gtk.Window.listToplevels();
         defer list.free();
@@ -752,7 +770,10 @@ pub const Application = extern struct {
 
             .pwd => Action.pwd(target, value),
 
-            .ssh_pwd => return false,
+            .ssh_pwd => return switch (target) {
+                .app => false,
+                .surface => |s| s.rt_surface.gobj().sshPwd(value.pwd),
+            },
 
             .present_terminal => return Action.presentTerminal(target),
 
@@ -775,7 +796,10 @@ pub const Application = extern struct {
             .ring_bell => Action.ringBell(target),
 
             // GTK has no accessibility consumer for this yet.
-            .selection_changed => {},
+            .selection_changed => switch (target) {
+                .app => return false,
+                .surface => |v| _ = v.rt_surface.gobj().desktopEvent("selection_changed", ""),
+            },
 
             .scrollbar => Action.scrollbar(target, value),
 
@@ -807,22 +831,65 @@ pub const Application = extern struct {
             .search_total => Action.searchTotal(target, value),
             .search_selected => Action.searchSelected(target, value),
 
-            // Unimplemented
-            .secure_input,
-            .close_all_windows,
-            .float_window,
-            .toggle_visibility,
-            .toggle_background_opacity,
-            .render_inspector,
-            .renderer_health,
-            .color_change,
-            .reset_window_size,
-            .check_for_updates,
-            .undo,
-            .redo,
-            => {
-                log.warn("unimplemented action={}", .{action});
-                return false;
+            .render_inspector => switch (target) {
+                .app => return false,
+                .surface => |v| v.rt_surface.gobj().redrawInspector(),
+            },
+            .reset_window_size => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    const surface = v.rt_surface.gobj();
+                    const window = ext.getAncestor(Window, surface.as(gtk.Widget)) orelse return false;
+                    const size = surface.getDefaultSize() orelse return false;
+                    window.as(gtk.Window).unmaximize();
+                    window.as(gtk.Window).setDefaultSize(@intCast(size.width), @intCast(size.height));
+                },
+            },
+            .float_window => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    const widget = v.rt_surface.gobj().as(gtk.Widget);
+                    const window = ext.getAncestor(Window, widget) orelse return false;
+                    return window.floatWindow(value);
+                },
+            },
+            .toggle_background_opacity => {
+                const config = self.getConfig();
+                defer config.unref();
+                var applied = config.get().*;
+                const original = self.private().original_opacity;
+                const opacity = applied.@"background-opacity";
+                if (original == null and opacity >= 1) return false;
+                if (target == .surface) {
+                    const widget = target.surface.rt_surface.gobj().as(gtk.Widget);
+                    const window = ext.getAncestor(Window, widget) orelse return false;
+                    if (window.as(gtk.Window).isFullscreen() != 0) return false;
+                }
+                applied.@"background-opacity" = if (original) |v| @floatCast(v) else 1;
+                try self.core().updateConfig(self.rt(), &applied);
+                self.private().original_opacity = if (original == null) opacity else null;
+            },
+            .renderer_health => switch (target) {
+                .app => return false,
+                .surface => |v| v.rt_surface.gobj().setError(value == .unhealthy),
+            },
+            .secure_input => switch (target) {
+                .app => return false,
+                .surface => |v| return v.rt_surface.gobj().desktopEvent(@tagName(action), @tagName(value)),
+            },
+            .color_change => switch (target) {
+                .app => return false,
+                .surface => |v| {
+                    if (value.kind != .background and value.kind != .foreground) return true;
+                    var buf: [8]u8 = undefined;
+                    const color = try std.fmt.bufPrintSentinel(&buf, "#{x:0>2}{x:0>2}{x:0>2}", .{ value.r, value.g, value.b }, 0);
+                    return v.rt_surface.gobj().desktopEvent(@tagName(value.kind), color.ptr);
+                },
+            },
+            .undo, .redo => return try self.history().perform(action == .redo),
+            .check_for_updates, .toggle_visibility, .close_all_windows => {
+                if (comptime builtin.os.tag != .linux) return false;
+                return embodied_action(@tagName(action)) != 0;
             },
         }
 
@@ -1035,6 +1102,22 @@ pub const Application = extern struct {
             else => {},
         }
 
+        try writer.print(
+            \\.surface .pane-title-bar {{
+            \\  background-color: rgba({d},{d},{d},{d:.3});
+            \\  color: rgb({d},{d},{d});
+            \\}}
+            \\
+        , .{
+            config.background.r,
+            config.background.g,
+            config.background.b,
+            config.@"background-opacity",
+            config.foreground.r,
+            config.foreground.g,
+            config.foreground.b,
+        });
+
         const unfocused_fill: CoreConfig.Color = config.@"unfocused-split-fill" orelse config.background;
 
         try writer.print(
@@ -1055,6 +1138,9 @@ pub const Application = extern struct {
                 \\.window .split paned > separator {{
                 \\  color: rgb({[r]d},{[g]d},{[b]d});
                 \\  background: rgb({[r]d},{[g]d},{[b]d});
+                \\}}
+                \\.surface .pane-title-bar {{
+                \\  border-bottom-color: rgb({[r]d},{[g]d},{[b]d});
                 \\}}
                 \\
             , .{
@@ -2229,7 +2315,10 @@ const Action = struct {
 
         switch (target) {
             .surface => |core| core.rt_surface.surface.setConfig(config_obj),
-            .app => self.setConfig(config_obj),
+            .app => {
+                self.private().original_opacity = null;
+                self.setConfig(config_obj);
+            },
         }
     }
 
@@ -2248,7 +2337,7 @@ const Action = struct {
 
         // Set a default title if we don't already have one
         const t = switch (n.title.len) {
-            0 => "Ghostty",
+            0 => "Embodied Terminal",
             else => n.title,
         };
 
@@ -2256,7 +2345,7 @@ const Action = struct {
         defer notification.unref();
         notification.setBody(n.body);
 
-        const icon = gio.ThemedIcon.new("com.mitchellh.ghostty");
+        const icon = gio.ThemedIcon.new("dev.embodied.terminal");
         defer icon.unref();
         notification.setIcon(icon.as(gio.Icon));
         notification.setDefaultActionAndTargetValue(
@@ -2559,7 +2648,17 @@ const Action = struct {
         // necessary, but I don't want to risk a bug where on a slow machine
         // or something we quit immediately after starting up because there
         // was a delay in the event loop before we created a Window.
+        const first = !self.private().requested_window;
         self.private().requested_window = true;
+        if (first and parent == null and overrides.command == null and overrides.working_directory == null and
+            self.private().config.get().@"window-save-state" == .always)
+        {
+            const restored = layout.restore(self) catch |err| blk: {
+                log.err("could not restore terminal layout: {t}", .{err});
+                break :blk false;
+            };
+            if (restored) return;
+        }
 
         const win = Window.new(self, .{
             .title = overrides.title,
@@ -2601,6 +2700,8 @@ const Action = struct {
             .working_directory = overrides.working_directory,
             .title = overrides.title,
         });
+
+        if (parent != null) self.history().pages(win, null, true);
 
         // Estimate the initial window size before presenting so the window
         // manager can position it correctly.

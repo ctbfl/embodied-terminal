@@ -166,8 +166,7 @@ pub const App = struct {
     pub fn clearGlobalShortcuts(_: *App) void {}
 
     pub fn supportsQuickTerminal(_: App) bool {
-        log.warn("quick terminal is not yet supported on X11", .{});
-        return false;
+        return true;
     }
 
     pub fn initQuickTerminal(_: *App, _: *ApprtWindow) !void {}
@@ -198,6 +197,35 @@ pub const Window = struct {
             gdk_x11.X11Surface,
             surface,
         ) orelse return error.NotX11Surface;
+
+        if (apprt_window.isQuickTerminal()) {
+            const monitor = surface.getDisplay().getMonitorAtSurface(surface) orelse return error.MonitorUnavailable;
+            var rect: gdk.Rectangle = undefined;
+            monitor.getGeometry(&rect);
+            const config = apprt_window.getConfig().?.get();
+            const position = config.@"quick-terminal-position";
+            const dims = config.@"quick-terminal-size".calculate(position, .{
+                .width = @intCast(rect.f_width),
+                .height = @intCast(rect.f_height),
+            });
+            const w: c_int = @intCast(@min(dims.width, @as(u32, @intCast(rect.f_width))));
+            const h: c_int = @intCast(@min(dims.height, @as(u32, @intCast(rect.f_height))));
+            const dx = rect.f_width - w;
+            const dy = rect.f_height - h;
+            const x = rect.f_x + switch (position) {
+                .left => 0,
+                .right => dx,
+                else => @divTrunc(dx, 2),
+            };
+            const y = rect.f_y + switch (position) {
+                .top => 0,
+                .bottom => dy,
+                else => @divTrunc(dy, 2),
+            };
+            const scale = surface.getScaleFactor();
+            apprt_window.as(gtk.Window).setDefaultSize(w, h);
+            _ = c.XMoveWindow(@ptrCast(@alignCast(app.display)), x11_surface.getXid(), x * scale, y * scale);
+        }
 
         return .{
             .app = app,
@@ -333,6 +361,38 @@ pub const Window = struct {
         );
 
         try env.put("WINDOWID", window_id);
+    }
+
+    pub fn setResizeIncrements(self: *Window, width: u32, height: u32) void {
+        const display: *c.Display = @ptrCast(@alignCast(self.app.display));
+        const xid = self.x11_surface.getXid();
+        var hints: c.XSizeHints = std.mem.zeroes(c.XSizeHints);
+        var supplied: c_long = 0;
+        _ = c.XGetWMNormalHints(display, xid, &hints, &supplied);
+        hints.flags |= c.PResizeInc;
+        hints.width_inc = @intCast(width);
+        hints.height_inc = @intCast(height);
+        c.XSetWMNormalHints(display, xid, &hints);
+        _ = c.XFlush(display);
+    }
+
+    pub fn floatWindow(self: *Window, mode: @import("../../../apprt.zig").action.FloatWindow) bool {
+        const display: *c.Display = @ptrCast(@alignCast(self.app.display));
+        const root = c.XDefaultRootWindow(display);
+        var event: c.XEvent = std.mem.zeroes(c.XEvent);
+        event.xclient.type = c.ClientMessage;
+        event.xclient.display = display;
+        event.xclient.window = self.x11_surface.getXid();
+        event.xclient.message_type = c.XInternAtom(display, "_NET_WM_STATE", 0);
+        event.xclient.format = 32;
+        event.xclient.data.l[0] = switch (mode) {
+            .off => 0,
+            .on => 1,
+            .toggle => 2,
+        };
+        event.xclient.data.l[1] = @intCast(c.XInternAtom(display, "_NET_WM_STATE_ABOVE", 0));
+        event.xclient.data.l[3] = 1;
+        return c.XSendEvent(display, root, 0, c.SubstructureRedirectMask | c.SubstructureNotifyMask, &event) != 0;
     }
 
     pub fn setUrgent(self: *Window, urgent: bool) !void {

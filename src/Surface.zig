@@ -1161,6 +1161,10 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
 
         .password_input => |v| try self.passwordInput(v),
 
+        .tty_state => |state| if (comptime @hasDecl(apprt.Surface, "ttyState")) {
+            self.rt_surface.ttyState(state);
+        },
+
         .ring_bell => bell: {
             const now: std.Io.Timestamp = .now(global.io(), .awake);
             if (self.last_bell_time) |last| {

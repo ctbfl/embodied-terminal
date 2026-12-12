@@ -178,6 +178,10 @@ pub fn threadEnter(
         }
     }
 
+    if (comptime builtin.os.tag == .linux and @hasDecl(apprt.Surface, "ttyState")) {
+        _ = td.surface_mailbox.push(.{ .tty_state = .ready }, .{ .forever = {} });
+    }
+
     // Start our termios timer. We don't support this on Windows.
     // Fundamentally, we could support this on Windows so we're just
     // waiting for someone to implement it.
@@ -360,6 +364,13 @@ fn termiosTimer(
     // If the mode changed, then we process it.
     if (!std.meta.eql(mode, exec.termios_mode)) mode_change: {
         log.debug("termios change mode={}", .{mode});
+        if (comptime builtin.os.tag == .linux and @hasDecl(apprt.Surface, "ttyState")) {
+            if (mode.raw != exec.termios_mode.raw) {
+                _ = td.surface_mailbox.push(.{
+                    .tty_state = if (mode.raw) .raw else .normal,
+                }, .{ .forever = {} });
+            }
+        }
         exec.termios_mode = mode;
 
         // We assume we're in some sort of password input if we're
@@ -669,10 +680,13 @@ const Subprocess = struct {
 
         // Add our binary to the path if we can find it.
         ghostty_path: {
-            // Skip this for flatpak since host cannot reach them
+            // The host shell can only reach the CLI installed in shared resources.
             if ((comptime build_config.flatpak) and
                 internal_os.isFlatpak())
             {
+                if (cfg.resources_dir) |base| {
+                    try env.put("GHOSTTY_BIN_DIR", try std.fs.path.join(alloc, &.{ base, "host" }));
+                }
                 break :ghostty_path;
             }
 
@@ -770,9 +784,13 @@ const Subprocess = struct {
 
             // Always set up shell features (GHOSTTY_SHELL_FEATURES). These are
             // used by both automatic and manual shell integrations.
+            var features = cfg.shell_integration_features;
+            // The host helper only implements SSH actions. Don't expose it
+            // as a general-purpose terminal executable on the user's PATH.
+            if (build_config.flatpak and internal_os.isFlatpak()) features.path = false;
             try shell_integration.setupFeatures(
                 &env,
-                cfg.shell_integration_features,
+                features,
                 cfg.cursor_blink orelse true,
             );
 
@@ -2117,6 +2135,15 @@ test "execCommand darwin: direct command" {
     try testing.expectEqualStrings(result[4], "bar baz");
 }
 
+fn expectPosixShell(result: []const [:0]const u8) !void {
+    const expected: []const []const u8 = if (internal_os.isFlatpak())
+        &.{ "/bin/sh", "-l", "-c", "foo bar baz" }
+    else
+        &.{ "/bin/sh", "-c", "foo bar baz" };
+    try std.testing.expectEqual(expected.len, result.len);
+    for (expected, result) |arg, actual| try std.testing.expectEqualStrings(arg, actual);
+}
+
 test "execCommand: shell command, empty passwd" {
     if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
@@ -2137,10 +2164,7 @@ test "execCommand: shell command, empty passwd" {
         },
     );
 
-    try testing.expectEqual(3, result.len);
-    try testing.expectEqualStrings(result[0], "/bin/sh");
-    try testing.expectEqualStrings(result[1], "-c");
-    try testing.expectEqualStrings(result[2], "foo bar baz");
+    try expectPosixShell(result);
 }
 
 test "execCommand: shell command, error passwd" {
@@ -2163,10 +2187,7 @@ test "execCommand: shell command, error passwd" {
         },
     );
 
-    try testing.expectEqual(3, result.len);
-    try testing.expectEqualStrings(result[0], "/bin/sh");
-    try testing.expectEqualStrings(result[1], "-c");
-    try testing.expectEqualStrings(result[2], "foo bar baz");
+    try expectPosixShell(result);
 }
 
 test "execCommand: direct command, error passwd" {

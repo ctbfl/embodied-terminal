@@ -2,10 +2,10 @@
 Version=1.0
 Name=@NAME@
 Type=Application
-Comment=A terminal emulator
+Comment=Work in local and SSH terminal panes
 TryExec=@GHOSTTY@
 Exec=@GHOSTTY@ --gtk-single-instance=true
-Icon=com.mitchellh.ghostty
+Icon=@APPID@
 Categories=System;TerminalEmulator;
 Keywords=terminal;tty;pty;
 StartupNotify=true

@@ -272,8 +272,19 @@ pub const SplitTree = extern struct {
             .{ handle, direction, old_tree, &new_tree },
         );
 
-        // Replace our tree
+        Application.default().history().split(self, old_last_focused);
         self.setTree(&new_tree);
+    }
+
+    pub fn restore(self: *Self, tree: *Surface.Tree, focus: ?*Surface) void {
+        if (self.getTree()) |current| {
+            var it = current.iterator();
+            while (it.next()) |entry| {
+                if (tree.locate(entry.view) == null) entry.view.clearPaneTitle();
+            }
+        }
+        self.private().last_focused.set(focus);
+        self.setTree(tree);
     }
 
     pub fn resize(
@@ -450,6 +461,7 @@ pub const SplitTree = extern struct {
             var after_remove = try after_split.remove(alloc, handle);
             defer after_remove.deinit();
 
+            Application.default().history().split(self, self.getActiveSurface());
             self.setTree(&after_remove);
         } else {
             // :( Cross-tree moves are a bit more complicated.
@@ -467,6 +479,7 @@ pub const SplitTree = extern struct {
             // Remove the source from its own tree. This also moves focus
             // in the source tree to another surface, as closing it would.
             const handle = source_tree.locate(source) orelse return;
+            Application.default().history().clear();
             try source_tree_widget.removeHandle(handle);
 
             // Finally, set the final tree structure for this tree widget
@@ -796,6 +809,13 @@ pub const SplitTree = extern struct {
         // Find the surface in the tree to verify this is valid and
         // set our pending close handle.
         const tree = self.getTree() orelse return;
+        // Let the tab own confirmation and history for its last surface.
+        if (tree.nodes.len == 1) {
+            const tab = ext.getAncestor(@import("tab.zig").Tab, self.as(gtk.Widget)) orelse return;
+            const view = ext.getAncestor(adw.TabView, self.as(gtk.Widget)) orelse return;
+            view.closePage(view.getPage(tab.as(gtk.Widget)));
+            return;
+        }
         priv.pending_close = tree.locate(surface) orelse return;
 
         // If we don't need to confirm then just close immediately.
@@ -828,6 +848,16 @@ pub const SplitTree = extern struct {
         const handle = priv.pending_close orelse return;
         priv.pending_close = null;
 
+        const tree = self.getTree() orelse return;
+        const leaf = tree.nodes[handle.idx()].leaf;
+        if (leaf.core()) |core| {
+            if (core.child_exited) {
+                Application.default().history().clear();
+            } else {
+                Application.default().history().split(self, self.getActiveSurface());
+            }
+        }
+        leaf.clearPaneTitle();
         self.removeHandle(handle) catch |err| {
             log.warn("unable to remove surface from tree: {}", .{err});
         };

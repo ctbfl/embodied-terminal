@@ -34,6 +34,10 @@ pub const Mode = packed struct {
 
     /// ECHO on POSIX
     echo: bool = true,
+
+    /// Raw interactive clients disable signal handling and output processing
+    /// as well as canonical input and echo. Shell line editors need not.
+    raw: bool = false,
 };
 
 pub const ProcessInfo = enum {
@@ -201,6 +205,9 @@ const PosixPty = struct {
         return .{
             .canonical = (attrs.c_lflag & c.ICANON) != 0,
             .echo = (attrs.c_lflag & c.ECHO) != 0,
+            .raw = builtin.os.tag == .linux and
+                (attrs.c_lflag & (c.ICANON | c.ECHO | c.ISIG)) == 0 and
+                (attrs.c_oflag & c.OPOST) == 0,
         };
     }
 

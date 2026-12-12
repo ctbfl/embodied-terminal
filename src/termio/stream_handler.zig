@@ -1510,7 +1510,7 @@ pub const StreamHandler = struct {
 
     fn reportPwd(self: *StreamHandler, url: []const u8) !void {
         const ssh_prefix = "ghostty-ssh-cwd://";
-        if (comptime builtin.target.os.tag == .macos) {
+        if (comptime builtin.target.os.tag == .macos or builtin.target.os.tag == .linux) {
             if (std.mem.startsWith(u8, url, ssh_prefix)) {
                 const report = url[ssh_prefix.len..];
                 if (report.len <= 4096 and std.mem.indexOfScalar(u8, report, 0) == null) {

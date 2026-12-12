@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language id="applescript" name="AppleScript" version="2.0" section="Script">
+  <metadata><property name="globs">*.applescript</property></metadata>
+  <styles>
+    <style id="boolean" name="Boolean" map-to="def:boolean"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="applescript">
+      <include>
+        <context id="line-comment" style-ref="comment" end-at-line-end="true"><start>--|#</start></context>
+        <context id="comment" style-ref="comment"><start>\(\*</start><end>\*\)</end></context>
+        <context ref="def:string"/>
+        <context ref="def:float"/>
+        <context ref="def:decimal"/>
+        <context id="keyword" style-ref="keyword">
+          <match>\b(tell|application|set|to|of|whose|return|repeat|with|from|if|then|else|end|try|on|error|exit|using|terms|in|is|as|not|and|or|global|local|property|script|use|run|display|dialog|activate)\b</match>
+        </context>
+        <context id="literal" style-ref="boolean"><match>\b(true|false|missing value)\b</match></context>
+      </include>
+    </context>
+  </definitions>
+</language>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language id="graphql" name="GraphQL" version="2.0" section="Source">
+  <metadata><property name="globs">*.graphql;*.gql</property></metadata>
+  <styles>
+    <style id="boolean" name="Boolean" map-to="def:boolean"/>
+    <style id="identifier" name="Identifier" map-to="def:identifier"/>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+    <style id="preprocessor" name="Preprocessor" map-to="def:preprocessor"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="type" name="Type" map-to="def:type"/>
+  </styles>
+  <definitions>
+    <context id="graphql">
+      <include>
+        <context ref="def:shell-like-comment"/>
+        <context id="block-string" style-ref="string"><start>"""</start><end>"""</end></context>
+        <context ref="def:string"/>
+        <context ref="def:float"/>
+        <context ref="def:decimal"/>
+        <context id="variable" style-ref="identifier"><match>\$\w+</match></context>
+        <context id="directive" style-ref="preprocessor"><match>@\w+</match></context>
+        <context id="keyword" style-ref="keyword">
+          <match>\b(query|mutation|subscription|fragment|on|type|interface|implements|input|enum|union|scalar|schema|extend|directive|repeatable)\b</match>
+        </context>
+        <context id="type" style-ref="type"><match>\b[A-Z]\w*</match></context>
+        <context id="literal" style-ref="boolean"><match>\b(true|false|null)\b</match></context>
+      </include>
+    </context>
+  </definitions>
+</language>

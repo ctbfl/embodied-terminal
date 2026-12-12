@@ -2297,12 +2297,12 @@ keybind: Keybinds = .{},
 ///
 /// The default value is `default`.
 ///
-/// This is currently only supported on macOS. This has no effect on Linux.
+/// On GTK, use `always` to restore windows, tabs, splits and directories.
 @"window-save-state": WindowSaveState = .default,
 
 /// Resize the window in discrete increments of the focused surface's cell size.
-/// If this is disabled, surfaces are resized in pixel increments. Currently
-/// only supported on macOS.
+/// If disabled, surfaces are resized in pixel increments. Supported on macOS
+/// and X11 window managers that honor resize increments.
 @"window-step-resize": bool = false,
 
 /// The position where new tabs are created. Valid values:
@@ -2976,7 +2976,7 @@ keybind: Keybinds = .{},
 ///     (Available since: 1.2.0)
 ///
 ///   * `ssh-mouse-cleanup` - Reset interactive terminal input modes if SSH
-///     disconnects. Enabled by default on macOS.
+///     disconnects. Enabled by default on macOS and Linux.
 ///
 ///   * `path` - Add Ghostty's binary directory to PATH. This ensures the `ghostty`
 ///     command is available in the shell even if shell init scripts reset PATH.
@@ -3802,6 +3802,12 @@ else
 /// Note that debug builds of Ghostty have a separate single-instance ID
 /// so you can test single instance without conflicting with release builds.
 @"gtk-single-instance": GtkSingleInstance = .default,
+
+/// Allow desktop applications to request control of this GTK instance over
+/// the session bus. Each requesting connection needs interactive approval.
+/// Approved clients can read terminal contents and send input. Set this
+/// at launch. Changes require restarting the application.
+@"gtk-automation": bool = false,
 
 /// When enabled, the full GTK titlebar is displayed instead of your window
 /// manager's simple titlebar. The behavior of this option will vary with your
@@ -6696,8 +6702,18 @@ pub const Keybinds = struct {
                 );
             }
 
-            // On macOS we default to super but Linux ctrl+shift since
-            // ctrl+c is to kill the process.
+            // Copy a selection through the normal clipboard preview path.
+            // With no selection, keep Ctrl+C available to the foreground PTY.
+            if (builtin.target.os.tag == .linux and build_config.app_runtime == .gtk) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'c' }, .mods = .{ .ctrl = true } },
+                    .{ .copy_to_clipboard = .mixed },
+                    .{ .performable = true },
+                );
+            }
+
+            // Keep the standard platform copy and paste shortcuts.
             const mods: inputpkg.Mods = if (builtin.target.os.tag.isDarwin())
                 .{ .super = true }
             else
@@ -8896,7 +8912,7 @@ pub const ShellIntegrationFeatures = packed struct {
     sudo: bool = false,
     title: bool = true,
     @"ssh-env": bool = false,
-    @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos,
+    @"ssh-mouse-cleanup": bool = builtin.os.tag == .macos or builtin.os.tag == .linux,
     @"ssh-terminfo": bool = false,
     path: bool = true,
 };

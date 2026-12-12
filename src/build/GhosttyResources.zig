@@ -243,17 +243,69 @@ fn addLinuxAppResources(
 ) !void {
     assert(cfg.target.result.os.tag == .linux);
 
+    if (cfg.app_runtime == .gtk and !cfg.emit_lib_vt) {
+        const decoder = b.addExecutable(.{
+            .name = "embodied-decoder",
+            .root_module = b.createModule(.{
+                .target = cfg.target,
+                .optimize = cfg.optimize,
+                .strip = cfg.strip,
+                .link_libc = true,
+            }),
+        });
+        decoder.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied/decoder.c") });
+        for ([_][]const u8{ "glib-2.0", "libturbojpeg", "cairo" }) |lib| {
+            decoder.root_module.linkSystemLibrary(lib, .{ .use_pkg_config = .force });
+        }
+        const install_decoder = b.addInstallArtifact(decoder, .{
+            .dest_dir = .{ .override = .{ .custom = "libexec" } },
+        });
+        try steps.append(b.allocator, &install_decoder.step);
+
+        const pdf = b.addLibrary(.{
+            .name = "embodied-pdf",
+            .linkage = .dynamic,
+            .root_module = b.createModule(.{
+                .target = cfg.target,
+                .optimize = cfg.optimize,
+                .strip = cfg.strip,
+                .link_libc = true,
+            }),
+        });
+        pdf.root_module.addCSourceFile(.{ .file = b.path("src/apprt/gtk/embodied/pdf.c") });
+        pdf.root_module.linkSystemLibrary("papers-view-4.0", .{ .search_strategy = .mode_first });
+        const install_pdf = b.addInstallArtifact(pdf, .{
+            .dest_dir = .{ .override = .{ .custom = "libexec" } },
+        });
+        try steps.append(b.allocator, &install_pdf.step);
+
+        // Keep the Markdown font and its license private to the reader.
+        const fonts = b.addInstallDirectory(.{
+            .source_dir = b.path("src/apprt/gtk/embodied/fonts"),
+            .install_dir = .prefix,
+            .install_subdir = "share/ghostty/fonts",
+        });
+        try steps.append(b.allocator, &fonts.step);
+    }
+    const languages = b.addInstallDirectory(.{
+        .source_dir = b.path("src/apprt/gtk/embodied"),
+        .install_dir = .prefix,
+        .install_subdir = "share/gtksourceview-5/language-specs",
+        .include_extensions = &.{".lang"},
+    });
+    try steps.append(b.allocator, &languages.step);
+
     // Background:
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html
 
-    const name = b.fmt("Ghostty{s}", .{
+    const name = b.fmt("Embodied Terminal{s}", .{
         switch (cfg.optimize) {
             .debug, .safe => " (Debug)",
             .fast, .small => "",
         },
     });
 
-    const app_id = b.fmt("com.mitchellh.ghostty{s}", .{
+    const app_id = b.fmt("dev.embodied.terminal{s}", .{
         switch (cfg.optimize) {
             .debug, .safe => "-debug",
             .fast, .small => "",
@@ -364,62 +416,27 @@ fn addLinuxAppResources(
     // Right click menu action for Plasma desktop
     try steps.append(b.allocator, &b.addInstallFile(
         b.path("dist/linux/ghostty_dolphin.desktop"),
-        "share/kio/servicemenus/com.mitchellh.ghostty.desktop",
+        "share/kio/servicemenus/dev.embodied.terminal.desktop",
     ).step);
 
     // Right click menu action for Nautilus. Note that this _must_ be named
     // `ghostty.py`. Using the full app id causes problems (see #5468).
-    try steps.append(b.allocator, &b.addInstallFile(
+    if (!cfg.flatpak) try steps.append(b.allocator, &b.addInstallFile(
         b.path("dist/linux/ghostty_nautilus.py"),
         "share/nautilus-python/extensions/ghostty.py",
     ).step);
 
-    // Various icons that our application can use, including the icon
-    // that will be used for the desktop.
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/16.png"),
-        "share/icons/hicolor/16x16/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/32.png"),
-        "share/icons/hicolor/32x32/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/128.png"),
-        "share/icons/hicolor/128x128/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/256.png"),
-        "share/icons/hicolor/256x256/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/512.png"),
-        "share/icons/hicolor/512x512/apps/com.mitchellh.ghostty.png",
-    ).step);
-    // Flatpaks only support icons up to 512x512.
-    if (!cfg.flatpak) {
-        try steps.append(b.allocator, &b.addInstallFile(
-            b.path("images/gnome/1024.png"),
-            "share/icons/hicolor/1024x1024/apps/com.mitchellh.ghostty.png",
-        ).step);
+    // Use the same artwork as the macOS bundle at both scale factors.
+    for ([_]u16{ 16, 32, 128, 256, 512 }) |size| {
+        for ([_]u8{ 1, 2 }) |scale| {
+            if (cfg.flatpak and size * scale > 512) continue;
+            const file = b.fmt("macos/Assets.xcassets/EmbodiedTerminalIcon.appiconset/icon-{d}@{d}x.png", .{ size, scale });
+            const dest = b.fmt("share/icons/hicolor/{d}x{d}{s}/apps/{s}.png", .{
+                size, size, if (scale == 1) "" else "@2", app_id,
+            });
+            try steps.append(b.allocator, &b.addInstallFile(b.path(file), dest).step);
+        }
     }
-
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/32.png"),
-        "share/icons/hicolor/16x16@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/64.png"),
-        "share/icons/hicolor/32x32@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/256.png"),
-        "share/icons/hicolor/128x128@2/apps/com.mitchellh.ghostty.png",
-    ).step);
-    try steps.append(b.allocator, &b.addInstallFile(
-        b.path("images/gnome/512.png"),
-        "share/icons/hicolor/256x256@2/apps/com.mitchellh.ghostty.png",
-    ).step);
 }
 
 pub fn install(self: *const GhosttyResources) void {

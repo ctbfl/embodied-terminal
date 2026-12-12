@@ -1,5 +1,9 @@
 # Packaging Ghostty for Distribution
 
+> For Embodied Terminal packaging, see the [macOS build](README.md#macos-builds)
+> and [Linux DEB and Flatpak guide](docs/ubuntu-parity.md). The following
+> notes cover upstream Ghostty.
+
 Ghostty relies on downstream package maintainers to distribute Ghostty to
 end-users. This document provides guidance to package maintainers on how to
 package Ghostty for distribution.

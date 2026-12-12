@@ -49,12 +49,12 @@ pub fn send(
     assert(self.surface_id != 0);
     const app = Application.default().as(gio.Application);
 
-    const display_title = if (title.len == 0) "Ghostty" else title;
+    const display_title = if (title.len == 0) "Embodied Terminal" else title;
     const notification = gio.Notification.new(display_title);
     defer notification.unref();
     notification.setBody(body);
 
-    const icon = gio.ThemedIcon.new("com.mitchellh.ghostty");
+    const icon = gio.ThemedIcon.new("dev.embodied.terminal");
     defer icon.unref();
     notification.setIcon(icon.as(gio.Icon));
     notification.setDefaultActionAndTargetValue(

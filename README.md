@@ -8,17 +8,17 @@
 
 **See what your robot did without leaving the terminal.**
 
-A native macOS terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
+A native macOS and Linux terminal for robotics and embodied AI research, built on [Ghostty](https://github.com/ghostty-org/ghostty).
 
-**[Download for Apple Silicon](https://github.com/ctbfl/embodied-terminal/releases/latest)** &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Get started](#get-started) &nbsp;&nbsp; [SSH setup](#ssh-setup) &nbsp;&nbsp; [Full demo video](docs/media/demo.mp4)
+**[macOS](#macos)** · **[Linux](#linux)** · [Features](#features) · [SSH setup](#ssh-setup) · [Full demo video](docs/media/demo.mp4)
 
 <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="Copying a remote path opens the rollout video beside the cursor, and an expanded image is zoomed in on the failed insertion"></a>
 
-<sub>Interface animation with sample data. The robot footage was simulated in MuJoCo.</sub>
+<sub>The demo shows the macOS interface with sample data. The robot footage was simulated in MuJoCo.</sub>
 
 </div>
 
-Your robot runs on one machine, your policy trains on another, and your coding agent writes its results to a third. Each time you want to look at a rollout, you end up typing an `scp` command and hunting for the file on your Mac.
+Your robot runs on one machine, your policy trains on another, and your coding agent writes its results to a third. Each time you want to look at a rollout, you end up typing an `scp` command and hunting for the downloaded file.
 
 With Embodied Terminal, you copy the path and the file opens next to your cursor. When you want to send something back, you drag it into the pane.
 
@@ -26,38 +26,43 @@ With Embodied Terminal, you copy the path and the file opens next to your cursor
 
 ### Copy a path to open the file
 
-Select a path in a local or SSH pane and press <kbd>⌘</kbd><kbd>C</kbd>. The file opens in a small preview card, and keyboard focus stays in the terminal.
+Select a path in a local or SSH pane and copy it. The preview opens beside your pointer while keyboard focus stays in the terminal. You can also click an OSC 8 `file://` link to preview a supported file.
 
-Click an OSC 8 `file://` link to preview a supported file.
+| Action | macOS | Linux |
+| --- | --- | --- |
+| Copy a selection and preview a path or formula | <kbd>⌘</kbd>+<kbd>C</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> (recommended) |
+| Change automatic previews and file types | **Settings → Media Preview** | Right-click a pane → **Preview Settings…** |
+
+On Linux, use **Ctrl+Shift+C** to copy. **Ctrl+C** also copies selected text, but if the selection is empty it sends an interrupt to the running command.
 
 | Type | Formats |
 | --- | --- |
 | Video | MP4, MOV, M4V |
 | Images | PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP |
-| Documents | PDF, and Markdown with LaTeX display formulas |
+| Documents | PDF, Markdown with LaTeX, plain text and source code |
 | Audio | MP3, WAV, M4A, AIFF |
 
-Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file to your Mac. Remote audio and video stream on demand. Large PDFs can show the first page while the full document downloads. Remote images, audio and PDFs have a 100 MiB limit, Markdown has a 4 MiB limit and text or code has a 1 MiB limit.
+Expand an image to zoom and pan over the original pixels. You can save a copy of any previewed file locally. Remote audio and video stream on demand. On macOS, large remote PDFs can show the first page during download. On Linux, the reader opens after the download and renders pages as you scroll. Remote images, audio and PDFs have a 100 MiB limit, Markdown has a 4 MiB limit and text or code has a 1 MiB limit.
 
 ### Read your agent's notes with the formulas rendered
 
 Markdown previews show images from the same machine as the document. A relative path like `![Plot](figures/plot.png)` starts in the Markdown file’s directory, including when you open it over SSH. Reference links, embedded base64 images and standalone `<img src="…">` tags also work.
 
-To fetch an HTTP or HTTPS image, expand the preview and click **Load image**. To load web images whenever a document opens, enable **Settings → Media Preview → Automatically load web images in Markdown**. This lets image hosts receive requests from your Mac.
+Web images and video posters load when you click **Load image**. To fetch them automatically, enable **Automatically load web images in Markdown** in the preview settings above. This lets image hosts receive requests from your computer.
 
 Use `![Rollout](./videos/run.mp4)` to embed an MP4 or `[![Rollout](cover.png)](./videos/run.mp4)` to supply a poster. HTML `<video src="…">` and `<video><source src="…"></video>` work too. A regular `[link](./videos/run.mp4)` stays a link until you click it.
 
 Click to play a local, SSH, or web video. Only explicit `.mp4` paths start the player. Video data loads on demand, playback pauses when the video scrolls out of view, and starting another video stops the previous one.
 
-Markdown previews render LaTeX display blocks written between `\[` and `\]`. You can also copy a single block, with its delimiters, to preview that formula on its own.
+Markdown supports inline formulas such as `$x^2$` and display formulas delimited by `$$…$$` or `\[…\]`. Copy a complete expression with its delimiters to preview it on its own. Linux uses Lasem and leaves unsupported expressions as source.
 
 <img src="docs/media/notes.png" width="100%" alt="A Markdown note from a remote machine with a rendered formula">
 
 ### Drop a file to send it to that machine
 
-Drag files from Finder onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in. Press <kbd>Tab</kbd> to complete remote folder names.
+Drag files from your file manager onto an SSH pane. On supported Linux servers, the upload sheet starts in the directory your remote shell is in. Press <kbd>Tab</kbd> to complete remote folder names.
 
-When the upload finishes, click **Copy Remote Paths** and paste them to your agent. An upload never replaces a file that is already there.
+When the upload finishes, click **Copy Remote Paths** on macOS or **Copy Paths** on Linux and paste them to your agent. An upload never replaces a file that is already there.
 
 <img src="docs/media/upload.png" width="100%" alt="The upload sheet with a remote directory filled in">
 
@@ -69,26 +74,38 @@ Each pane shows its SSH host above the prompt, and you can add a title of your o
 
 ## Get started
 
-1. Download the Apple Silicon `.dmg` from the [latest release](https://github.com/ctbfl/embodied-terminal/releases/latest). Open it and drag **Embodied Terminal** into **Applications**.
-2. Connect with `ssh your-host` as usual, then copy the absolute path of a video or image.
+### macOS
 
-Copied paths are previewed automatically. You can change this under **Settings → Media Preview**.
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases/latest), open it and drag **Embodied Terminal** into **Applications**. To update, use **Embodied Terminal → Check for Updates…**. If the menu item is missing, install the latest DMG once.
 
-When your build has **Check for Updates…** in the **Embodied Terminal** menu, you can install new versions from the app. To move from an older build without that menu item, install the latest DMG once.
+### Linux
 
-Themes, fonts and key bindings use Ghostty's configuration options, which are covered in the [Ghostty documentation](https://ghostty.org/docs).
+Choose one package for your desktop. Both run the native GTK app and use your host shell, OpenSSH configuration and SSH agent.
+
+| System | Build and install | Launch |
+| --- | --- | --- |
+| Ubuntu 26.04 amd64 | [Native DEB](docs/ubuntu-parity.md#native-ubuntu-2604-package) | `embodied-terminal` |
+| Ubuntu 24.04 amd64 or another compatible x86-64 Flatpak host | [Flatpak with GNOME 50](docs/ubuntu-parity.md#flatpak) | `flatpak run dev.embodied.terminal` |
+
+The Linux packages are available to build from source. The [Linux guide](docs/ubuntu-parity.md) also covers installing a local package, updates, X11 and Wayland. To upload files, right-click a pane and choose **Upload Files…** or drag files onto it. Hold Alt while dropping to paste local paths.
+
+### Try a preview
+
+Run `ssh your-host`, select the path of an image or video and copy it. For a local test, run `printf '%s\n' "$PWD/README.md"` from a checkout of this repository and copy the printed path.
+
+Both apps use [Ghostty configuration options](https://ghostty.org/docs) for themes, fonts and key bindings. This README describes the source tree. Features can appear here before the next packaged release.
 
 ## SSH setup
 
 Embodied Terminal uses the aliases in your `~/.ssh/config`. Copied paths are read from the SSH connection registered to the focused pane, even while Codex or Vim is running. Relative paths start in the remote shell’s working directory. If the program uses a different directory, copy an absolute path.
 
-| Connection | Server key on your Mac | Jump host | What to do |
+| Connection | Server key on your computer | Jump host | What to do |
 | --- | --- | --- | --- |
 | Direct | Yes | No | Nothing |
 | `ProxyJump` | Yes | Yes | Nothing |
 | Gateway login | No | Yes | Add the config below |
 
-Only a gateway login needs this entry in `~/.ssh/config`:
+For a gateway login, add this entry to `~/.ssh/config`.
 
 ```sshconfig
 Host <shortcut-name>
@@ -97,11 +114,17 @@ Host <shortcut-name>
   RemoteCommand exec ssh -t -o BatchMode=yes <target-server>
 ```
 
-Your Mac must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
+Your computer must reach the gateway over SSH without a password, and the gateway must reach the target server the same way. Use the name that the gateway uses for the target server. Then connect with `ssh <shortcut-name>`, and file transfers go to the target server.
 
 The final host must offer SFTP. If you manually run `ssh` from host A to host B, copied paths still open on A. Open a pane connected to B to preview or upload files there. Scripted destinations are not supported for automatic transfers. The upload sheet can fill in the current directory on Linux servers that expose it.
 
 ## Development
+
+### Linux builds
+
+The [Linux guide](docs/ubuntu-parity.md) lists the prerequisites for both packaging targets. Use `dist/linux/build-deb.sh` for Ubuntu 26.04 or the [Flatpak manifest](flatpak/com.mitchellh.ghostty.yml) for the GNOME runtime. Run the [Linux checks](docs/ubuntu-parity.md#run-the-linux-checks) to exercise the native reader, SSH transfers and desktop controls.
+
+### macOS builds
 
 Source builds have been tested with Zig 0.17.1, Xcode 27.0 and Nushell 0.117.0. Run these commands from the repository root to build and open the app.
 
@@ -117,7 +140,7 @@ Run the macOS unit tests with `macos/build.nu --action test`.
 
 To install a local build, run `python3 macos/install.py`. The installer needs an Apple Development signing identity and places the app at `/Applications/Embodied Terminal.app`, so Dock shortcuts keep working. If you have an installation from before the rename, it updates that copy in place. Updates are available from [GitHub Releases](https://github.com/ctbfl/embodied-terminal/releases).
 
-### Prepare an in-app update
+### Prepare a macOS in-app update
 
 Use the `bin` directory from the [Sparkle tools](https://sparkle-project.org/documentation/publishing/). Generate the project's key once with `generate_keys --account dev.embodied.terminal`. The private key stays in Keychain. Build with the public key and use a build number greater than the previous release's `CFBundleVersion`.
 

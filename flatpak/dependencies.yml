@@ -13,13 +13,43 @@ modules:
       - chmod a+x /app/zig/zig
     sources:
       - type: archive
-        sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-        url: https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+        sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        url: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
         only-arches: [x86_64]
       - type: archive
-        sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
-        url: https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz
+        sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+        url: https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
         only-arches: [aarch64]
+
+  - name: md4c
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DBUILD_SHARED_LIBS=ON
+      - -DBUILD_HTML_LIBRARY=OFF
+      - -DBUILD_MD2HTML_EXECUTABLE=OFF
+    post-install:
+      - install -Dm644 ../LICENSE.md /app/share/licenses/md4c/LICENSE.md
+    sources:
+      - type: archive
+        url: https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0
+        archive-type: tar-gzip
+        sha256: 4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70
+
+  - name: lasem
+    buildsystem: meson
+    config-opts: [--libdir=lib, -Dintrospection=disabled, -Ddocumentation=disabled, -Dviewer=disabled]
+    cleanup: [/bin]
+    post-install:
+      - install -Dm644 ../COPYING /app/share/licenses/lasem/COPYING
+      - install -Dm644 ../itex2mml/COPYING.itex2MML /app/share/licenses/lasem/COPYING.itex2MML
+    sources:
+      - type: archive
+        url: https://codeload.github.com/LasemProject/lasem/tar.gz/e657038b7f348a91fabd06da192aedef137bd2f2
+        archive-type: tar-gzip
+        sha256: b97f9c66e95448dbd47f895e56a794457ba3fc75b10d2ceedff17cc644e709f5
 
   - name: bzip2-redirect
     buildsystem: simple
@@ -32,6 +62,7 @@ modules:
 
   - name: gtk4-layer-shell
     buildsystem: meson
+    config-opts: [--libdir=lib]
     sources:
       # no x-checker-data since this should be synchronized with Nix
       #
@@ -69,3 +100,70 @@ modules:
             .assets[] | select(.name=="pandoc-" + $version + "-linux-arm64.tar.gz")
             | .browser_download_url
           version-query: .tag_name
+
+  - name: poppler
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_QT5=OFF
+      - -DENABLE_QT6=OFF
+      - -DENABLE_CPP=OFF
+      - -DENABLE_UTILS=OFF
+      - -DENABLE_GOBJECT_INTROSPECTION=OFF
+      - -DENABLE_GPGME=OFF
+      - -DENABLE_NSS3=OFF
+      - -DENABLE_LIBCURL=OFF
+      - -DENABLE_BOOST=OFF
+      - -DBUILD_GTK_TESTS=OFF
+      - -DBUILD_MANUAL_TESTS=OFF
+    post-install:
+      - install -Dm644 ../COPYING /app/share/licenses/poppler/COPYING
+    sources:
+      - type: archive
+        url: https://poppler.freedesktop.org/poppler-26.01.0.tar.xz
+        sha256: 1cb944a4b88847f5fb6551683bc799db59f04990f5d8be07aba2acbf38601089
+
+  - name: exempi
+    config-opts: [--disable-unittest, --disable-samples, --disable-static]
+    cleanup: [/bin, /share/man]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/exempi/COPYING
+    sources:
+      - type: archive
+        url: https://libopenraw.freedesktop.org/download/exempi-2.6.6.tar.bz2
+        sha256: 7513b7e42c3bd90a58d77d938c60d2e87c68f81646e7cb8b12d71fe334391c6f
+
+  # Only the GTK reader and PDF backend are used. Papers' API is unstable.
+  - name: papers
+    buildsystem: meson
+    config-opts:
+      - --libdir=lib
+      - --buildtype=release
+      - -Dshell=false
+      - -Dpreviewer=false
+      - -Dthumbnailer=false
+      - -Dnautilus=false
+      - -Dcomics=disabled
+      - -Ddjvu=disabled
+      - -Dtiff=disabled
+      - -Dpdf=enabled
+      - -Dtests=false
+      - -Dfile_tests=false
+      - -Ddocumentation=false
+      - -Duser_doc=false
+      - -Dintrospection=disabled
+      - -Dsysprof=disabled
+      - -Dkeyring=disabled
+      - -Dgtk_unix_print=disabled
+      - -Dspell_check=disabled
+    cleanup: [/share/applications, /share/icons, /share/man, /share/metainfo]
+    post-install:
+      - install -Dm644 ../COPYING /app/share/licenses/papers/COPYING
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/papers/50/papers-50.3.tar.xz
+        sha256: 3ed2b22d4894351f02441e8688a0603b651226bfd510129f952780035e3ad24a
+      - type: patch
+        path: ../dist/linux/papers-lifetime.patch

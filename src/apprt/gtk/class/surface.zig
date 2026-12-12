@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = @import("../../../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const adw = @import("adw");
@@ -17,6 +18,7 @@ const font = @import("../../../font/main.zig");
 const input = @import("../../../input.zig");
 const internal_os = @import("../../../os/main.zig");
 const renderer = @import("../../../renderer.zig");
+const ssh_session = @import("../../../cli/ssh_session.zig");
 const terminal = @import("../../../terminal/main.zig");
 const CoreSurface = @import("../../../Surface.zig");
 const gresource = @import("../build/gresource.zig");
@@ -46,6 +48,11 @@ const scale_util = @import("../scale.zig");
 const DesktopNotifications = @import("../desktop_notifications.zig");
 
 const log = std.log.scoped(.gtk_ghostty_surface);
+
+extern fn embodied_attach(surface: *Surface, render: *RenderSurface, title: *gtk.Entry, machine: *gtk.Label, im: *gtk.IMMulticontext, directory: [*:0]const u8, automate: ?*const fn (*Surface, [*:0]const u8, [*:0]const u8, *?[*:0]u8) callconv(.c) c_int) *anyopaque;
+extern fn embodied_drop(pane: *anyopaque, list: ?*glib.SList, file: ?*gio.File) c_int;
+extern fn embodied_detach(pane: *anyopaque) void;
+extern fn embodied_event(pane: *anyopaque, method: [*:0]const u8, text: [*:0]const u8, x: f64, y: f64) c_int;
 
 pub const Surface = extern struct {
     const Self = @This();
@@ -626,6 +633,16 @@ pub const Surface = extern struct {
         /// The manually overridden title of this surface from `promptTitle`.
         title_override: ?[:0]const u8 = null,
 
+        /// The saved label shown in the pane's title bar.
+        pane_label: ?[:0]const u8 = null,
+        ssh_session_dir: ?[:0]u8 = null,
+        embodied: ?*anyopaque = null,
+        preview_press: bool = false,
+        ssh_monitor: ?*gio.FileMonitor = null,
+        ssh_query: ?*gio.Subprocess = null,
+        ssh_registration: ?*gio.File = null,
+        ssh_read: ?*gio.File = null, // Borrowed from the pending GIO operation.
+
         /// The current focus state of the terminal based on the
         /// focus events.
         focused: bool = true,
@@ -732,7 +749,9 @@ pub const Surface = extern struct {
         drop_overlay: *gtk.Widget,
         progress_bar_overlay: *gtk.ProgressBar,
         error_page: *adw.StatusPage,
-        terminal_page: *gtk.Overlay,
+        terminal_page: *gtk.Box,
+        pane_machine: *gtk.Label,
+        pane_title: *gtk.Entry,
 
         /// The context for this surface (window, tab, or split)
         context: apprt.surface.NewSurfaceContext = .window,
@@ -1614,6 +1633,32 @@ pub const Surface = extern struct {
             _ = env.orderedRemove("LANG");
         }
 
+        if (comptime builtin.os.tag == .linux) {
+            const priv = self.private();
+            if (priv.ssh_session_dir == null) {
+                // The Flatpak cache directory is shared with host-launched
+                // shells. Its /tmp and PID namespace are private.
+                const cache = glib.getUserCacheDir();
+                if (glib.mkdirWithParents(cache, 0o700) != 0) return error.SSHCacheUnavailable;
+                const path = try std.fmt.allocPrintSentinel(alloc, "{s}/embodied-ssh-XXXXXX", .{cache}, 0);
+                errdefer alloc.free(path);
+                if (glib.mkdtemp(path.ptr) == null) return error.SSHSessionDirectoryUnavailable;
+                priv.ssh_session_dir = path;
+                // Install the watch before the shell can publish a registration.
+                const dir = gio.File.newForPath(path.ptr);
+                defer dir.as(gobject.Object).unref();
+                var err: ?*glib.Error = null;
+                if (dir.monitorDirectory(.{}, null, &err)) |monitor| {
+                    priv.ssh_monitor = monitor;
+                    _ = gio.FileMonitor.signals.changed.connect(monitor, *Self, sshRegistrationChanged, self, .{});
+                } else if (err) |e| {
+                    defer e.free();
+                    log.warn("unable to monitor SSH registrations: {s}", .{e.f_message.?});
+                }
+            }
+            try env.put("GHOSTTY_SSH_SESSION_DIR", priv.ssh_session_dir.?);
+        }
+
         // Don't leak these GTK environment variables to child processes.
         _ = env.orderedRemove("GDK_DEBUG");
         _ = env.orderedRemove("GDK_DISABLE");
@@ -1815,6 +1860,8 @@ pub const Surface = extern struct {
 
         const priv = self.private();
 
+        self.setPaneMachine(glib.getHostName());
+
         // Initialize some private fields so they aren't undefined
         priv.rt_surface = .{ .surface = self };
         priv.precision_scroll = false;
@@ -1894,6 +1941,18 @@ pub const Surface = extern struct {
         const priv = self.private();
 
         self.clearDesktopNotifications();
+        if (priv.ssh_monitor) |monitor| {
+            _ = monitor.cancel();
+            monitor.as(gobject.Object).unref();
+            priv.ssh_monitor = null;
+        }
+        self.clearSshSession();
+        if (comptime builtin.os.tag == .linux) {
+            if (priv.embodied) |pane| {
+                priv.embodied = null;
+                embodied_detach(pane);
+            }
+        }
 
         if (priv.config) |v| {
             v.unref();
@@ -2006,6 +2065,17 @@ pub const Surface = extern struct {
         if (priv.title_override) |v| {
             glib.free(@ptrCast(@constCast(v)));
             priv.title_override = null;
+        }
+        if (priv.ssh_session_dir) |dir| {
+            std.Io.Dir.cwd().deleteTree(global.io(), dir) catch |err| {
+                log.warn("failed to remove SSH session directory: {t}", .{err});
+            };
+            alloc.free(dir);
+            priv.ssh_session_dir = null;
+        }
+        if (priv.pane_label) |v| {
+            glib.free(@ptrCast(@constCast(v)));
+            priv.pane_label = null;
         }
         if (priv.overrides.command) |c| {
             c.deinit(alloc);
@@ -2258,6 +2328,28 @@ pub const Surface = extern struct {
     pub fn setCellSize(self: *Self, width: u32, height: u32) void {
         self.private().cell_size = .{ .width = width, .height = height };
         self.syncSplitMinSize();
+        self.queueResizeIncrements();
+    }
+
+    pub fn queueResizeIncrements(self: *Self) void {
+        const config = self.private().config orelse return;
+        if (!config.get().@"window-step-resize") return;
+        // GDK writes WM_NORMAL_HINTS during size allocation. Wait until
+        // it has committed the new minimum size before adding increments.
+        _ = glib.idleAddOnce(idleResizeIncrements, self.ref());
+    }
+
+    fn idleResizeIncrements(ud: ?*anyopaque) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return));
+        defer self.unref();
+        const cell = self.private().cell_size orelse return;
+        const window = ext.getAncestor(@import("window.zig").Window, self.as(gtk.Widget)) orelse return;
+        if (window.getActiveSurface() != self) return;
+        switch (window.winproto().*) {
+            .x11 => |*x11| if (@hasDecl(@TypeOf(x11.*), "setResizeIncrements"))
+                x11.setResizeIncrements(cell.width, cell.height),
+            else => {},
+        }
     }
 
     /// Update the smallest size that this surface can be resized to within
@@ -2755,13 +2847,20 @@ pub const Surface = extern struct {
     }
 
     fn dtDrop(
-        _: *gtk.DropTarget,
+        target: *gtk.DropTarget,
         value: *gobject.Value,
         _: f64,
         _: f64,
         self: *Self,
     ) callconv(.c) c_int {
         const alloc = Application.default().allocator();
+
+        const upload = if (comptime builtin.os.tag == .linux) blk: {
+            if (target.as(gtk.EventController).getCurrentEvent()) |event| {
+                if (gtk_key.translateMods(event.getModifierState()).alt) break :blk null;
+            }
+            break :blk self.private().embodied;
+        } else null;
 
         if (ext.gValueHolds(value, gdk.FileList.getGObjectType())) {
             var stream: std.Io.Writer.Allocating = .init(alloc);
@@ -2776,6 +2875,7 @@ pub const Surface = extern struct {
                 break :list fl.getFiles();
             };
             defer if (list) |v| v.free();
+            if (upload) |pane| if (embodied_drop(pane, list, null) != 0) return 1;
 
             {
                 var current: ?*glib.SList = list;
@@ -2808,6 +2908,7 @@ pub const Surface = extern struct {
         if (ext.gValueHolds(value, gio.File.getGObjectType())) {
             const object = value.getObject() orelse return 0;
             const file = gobject.ext.cast(gio.File, object) orelse return 0;
+            if (upload) |pane| if (embodied_drop(pane, null, file) != 0) return 1;
             const path = file.getPath() orelse return 0;
             var stream: std.Io.Writer.Allocating = .init(alloc);
             defer stream.deinit();
@@ -2898,6 +2999,7 @@ pub const Surface = extern struct {
 
         // Bell state and desktop notifications clear when we gain focus.
         if (focused) {
+            self.queueResizeIncrements();
             self.setBellRinging(false);
             self.clearDesktopNotifications();
         }
@@ -2918,6 +3020,88 @@ pub const Surface = extern struct {
         surface.focusCallback(priv.focused) catch |err| {
             log.warn("error in focus callback err={}", .{err});
         };
+    }
+
+    fn automationRequest(self: *Self, operation: [*:0]const u8, value: [*:0]const u8, output: *?[*:0]u8) callconv(.c) c_int {
+        const result = self.automate(std.mem.span(operation), std.mem.span(value)) catch |err| {
+            output.* = glib.ext.dupeZ(u8, @errorName(err)).ptr;
+            return 0;
+        };
+        output.* = result;
+        return 1;
+    }
+
+    fn automate(self: *Self, operation: []const u8, value: []const u8) !?[*:0]u8 {
+        const surface = self.core() orelse return error.NoTerminal;
+        const Operation = enum { action, text, key, mouse, selection, visible, contents };
+        const op = std.meta.stringToEnum(Operation, operation) orelse return error.InvalidOperation;
+        switch (op) {
+            .action => {
+                if (!try surface.performBindingAction(try input.Binding.Action.parse(value))) return error.ActionUnavailable;
+            },
+            .text => try surface.textCallback(value),
+            .key => {
+                const trigger = try input.Binding.Trigger.parse(value);
+                if (trigger.key != .physical) return error.ExpectedPhysicalKey;
+                _ = try surface.keyCallback(.{ .action = .press, .key = trigger.key.physical, .mods = trigger.mods });
+                _ = try surface.keyCallback(.{ .action = .release, .key = trigger.key.physical, .mods = trigger.mods });
+            },
+            .mouse => {
+                const Event = struct { x: u16, y: u16, button: ?input.MouseButton = null, state: input.MouseButtonState = .press };
+                const event = try std.json.parseFromSlice(Event, global.alloc(), value, .{});
+                defer event.deinit();
+                const e = event.value;
+                try surface.cursorPosCallback(.{ .x = @floatFromInt(e.x), .y = @floatFromInt(e.y) }, .{});
+                if (e.button) |button| {
+                    if (button == .unknown) return error.InvalidButton;
+                    _ = try surface.mouseButtonCallback(e.state, button, .{});
+                }
+            },
+            .selection, .visible, .contents => {
+                surface.renderer_state.mutex.lockUncancelable(global.io());
+                defer surface.renderer_state.mutex.unlock(global.io());
+                const screen = surface.io.terminal.screens.active;
+                const selection = if (op == .selection)
+                    screen.selection orelse return null
+                else blk: {
+                    const region: terminal.point.Tag = if (op == .visible) .viewport else .screen;
+                    break :blk terminal.Selection.init(screen.pages.getTopLeft(region), screen.pages.getBottomRight(region) orelse return null, false);
+                };
+                const text = try screen.selectionString(global.alloc(), .{ .sel = selection, .trim = false });
+                defer global.alloc().free(text);
+                return glib.ext.dupeZ(u8, text).ptr;
+            },
+        }
+        return null;
+    }
+
+    pub fn desktopEvent(self: *Self, name: [*:0]const u8, value: [*:0]const u8) bool {
+        if (comptime builtin.os.tag != .linux) return false;
+        const pane = self.private().embodied orelse return false;
+        return embodied_event(pane, name, value, 0, 0) != 0;
+    }
+
+    pub fn sshPwd(self: *Self, report: [*:0]const u8) bool {
+        if (comptime builtin.os.tag != .linux) return false;
+        const pane = self.private().embodied orelse return false;
+        return embodied_event(pane, "report", report, 0, 0) != 0;
+    }
+
+    fn previewLink(self: *Self, method: [*:0]const u8, x: f64, y: f64) bool {
+        if (comptime builtin.os.tag != .linux) return false;
+        const pane = self.private().embodied orelse return false;
+        const core_surface = self.core() orelse return false;
+        const pos = self.scaledCoordinates(x, y);
+        const alloc = Application.default().allocator();
+        const uri = core_surface.copyOSC8URLAtPos(alloc, .{
+            .x = @floatCast(pos.x),
+            .y = @floatCast(pos.y),
+        }) catch |err| {
+            log.warn("reading OSC 8 link failed: {t}", .{err});
+            return false;
+        } orelse return false;
+        defer alloc.free(uri);
+        return embodied_event(pane, method, uri.ptr, x, y) != 0;
     }
 
     fn gcMouseDown(
@@ -2945,6 +3129,12 @@ pub const Surface = extern struct {
 
         // Report the event
         const button = translateMouseButton(gesture.as(gtk.GestureSingle).getCurrentButton());
+
+        if (button == .left) {
+            const mods = gtk_key.translateMods(event.getModifierState()).binding();
+            priv.preview_press = (mods.equal(.{}) or mods.equal(.{ .ctrl = true })) and self.previewLink("press", x, y);
+            if (priv.preview_press) return;
+        }
 
         // If this click is only transitioning split focus, suppress it so
         // it doesn't get forwarded to the terminal as a mouse event.
@@ -3000,8 +3190,8 @@ pub const Surface = extern struct {
     fn gcMouseUp(
         gesture: *gtk.GestureClick,
         _: c_int,
-        _: f64,
-        _: f64,
+        x: f64,
+        y: f64,
         self: *Self,
     ) callconv(.c) void {
         const event = gesture.as(gtk.EventController).getCurrentEvent() orelse return;
@@ -3011,6 +3201,11 @@ pub const Surface = extern struct {
         const gtk_mods = event.getModifierState();
         const button = translateMouseButton(gesture.as(gtk.GestureSingle).getCurrentButton());
 
+        if (button == .left and priv.preview_press) {
+            priv.preview_press = false;
+            _ = self.previewLink("release", x, y);
+            return;
+        }
         if (button == .left and priv.suppress_left_mouse_release) {
             priv.suppress_left_mouse_release = false;
             return;
@@ -3620,6 +3815,10 @@ pub const Surface = extern struct {
         };
         errdefer surface.deinit();
 
+        if (comptime builtin.os.tag == .linux) {
+            priv.embodied = embodied_attach(self, priv.render_surface, priv.pane_title, priv.pane_machine, priv.im_context, priv.ssh_session_dir orelse "", if (config.@"gtk-automation") automationRequest else null);
+        }
+
         // Store it!
         priv.core_surface = surface;
         priv.desktop_notifications = .init(surface.id);
@@ -3706,6 +3905,233 @@ pub const Surface = extern struct {
     ) callconv(.c) void {
         const title = std.mem.span(title_ptr);
         self.setTitleOverride(if (title.len == 0) null else title);
+    }
+
+    fn cancelSshQuery(self: *Self) void {
+        if (self.private().ssh_query) |process| {
+            self.private().ssh_query = null;
+            process.forceExit();
+        }
+    }
+
+    fn clearSshSession(self: *Self) void {
+        self.cancelSshQuery();
+        self.private().ssh_read = null;
+        if (self.private().ssh_registration) |file| {
+            file.as(gobject.Object).unref();
+            self.private().ssh_registration = null;
+        }
+    }
+
+    fn sshRegistrationChanged(
+        _: *gio.FileMonitor,
+        file: *gio.File,
+        _: ?*gio.File,
+        event: gio.FileMonitorEvent,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        if (event == .deleted) {
+            if (priv.ssh_read) |pending| {
+                if (pending.equal(file) != 0) priv.ssh_read = null;
+            }
+            const active = priv.ssh_registration orelse return;
+            if (active.equal(file) == 0) return;
+            self.clearSshSession();
+            _ = self.desktopEvent("ssh_end", "");
+            self.setPaneMachine(glib.getHostName());
+            return;
+        }
+        if (event != .changes_done_hint) return;
+        const name = file.getBasename() orelse return;
+        defer glib.free(name);
+        const pid = std.fmt.parseInt(u32, std.mem.span(name), 10) catch return;
+        if (pid < 2) return;
+        // The wrapper publishes a registration before starting OpenSSH.
+        // Read only the first chunk, once, off the GTK thread.
+        priv.ssh_read = file;
+        file.loadPartialContentsAsync(null, stopReading, sshRegistrationRead, self.ref());
+    }
+
+    fn stopReading(_: [*:0]const u8, _: i64, _: ?*anyopaque) callconv(.c) c_int {
+        return 0;
+    }
+
+    fn sshRegistrationRead(object: ?*gobject.Object, result: *gio.AsyncResult, data: ?*anyopaque) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+        defer self.unref();
+        const file: *gio.File = @ptrCast(object orelse unreachable);
+        const current = self.private().ssh_read == file;
+        if (current) self.private().ssh_read = null;
+        var contents: [*]u8 = undefined;
+        var len: usize = 0;
+        var err: ?*glib.Error = null;
+        if (file.loadPartialContentsFinish(result, &contents, &len, null, &err) == 0) {
+            if (err) |e| {
+                defer e.free();
+                if (current and glib.Error.matches(e, gio.ioErrorQuark(), @backingInt(gio.IOErrorEnum.not_found)) == 0)
+                    log.warn("unable to read SSH registration: {s}", .{e.f_message.?});
+            }
+            return;
+        }
+        defer glib.free(contents);
+        if (!current or len > 1024) return;
+        const end = std.mem.indexOfScalar(u8, contents[0..len], '\n') orelse return;
+        const host = contents[0..end];
+        if (host.len == 0 or host.len > 253 or ssh_session.sshMachine(&.{host}) == null) return;
+        contents[end] = 0;
+        self.clearSshSession();
+        _ = file.as(gobject.Object).ref();
+        self.private().ssh_registration = file;
+        self.setPaneMachine(@ptrCast(contents));
+    }
+
+    pub fn ttyState(self: *Self, state: @FieldType(apprt.surface.Message, "tty_state")) void {
+        const priv = self.private();
+        switch (state) {
+            .ready => {
+                const surface = self.core() orelse return;
+                const tty = surface.getProcessInfo(.tty_name) orelse return;
+                _ = self.desktopEvent("tty", tty.ptr);
+            },
+            // A direct /usr/bin/ssh bypasses the shell wrapper. Inspect it
+            // once on entry to raw mode, using the existing termios event.
+            .raw => if (priv.ssh_registration == null and priv.ssh_read == null) self.queryPaneMachine(),
+            .normal => {
+                if (priv.ssh_registration != null) _ = self.desktopEvent("ssh_end", "");
+                self.clearSshSession();
+                self.setPaneMachine(glib.getHostName());
+            },
+        }
+    }
+
+    fn setPaneMachine(self: *Self, name: [*:0]const u8) void {
+        const label = self.private().pane_machine;
+        if (std.mem.eql(u8, std.mem.span(label.getLabel()), std.mem.span(name))) return;
+        label.setLabel(name);
+        label.as(gtk.Widget).setTooltipText(name);
+    }
+
+    fn queryPaneMachine(self: *Self) void {
+        const priv = self.private();
+        if (priv.ssh_query != null) return;
+        const surface = self.core() orelse return;
+        const tty = surface.getProcessInfo(.tty_name) orelse return;
+
+        // Inspect the foreground job on this PTY. Flatpak launches the shell
+        // on the host, so its PID namespace cannot inspect the shell directly.
+        const script =
+            \\jobs=$(LC_ALL=C /usr/bin/ps -t "$1" -o pid=,pgid=,tpgid=,comm= --sort=pid) || exit "$?"
+            \\while read -r pid group foreground name; do
+            \\  if [ "$name" = ssh ] && [ "$group" = "$foreground" ] &&
+            \\     { [ "$1" -ef "/proc/$pid/fd/0" ] || [ "$1" -ef "/proc/$pid/fd/1" ]; }; then
+            \\    exec /usr/bin/head -c 131072 "/proc/$pid/cmdline"
+            \\  fi
+            \\done <<EOF
+            \\$jobs
+            \\EOF
+        ;
+        const host = [_]?[*:0]const u8{ "/usr/bin/flatpak-spawn", "--host" };
+        const command = [_]?[*:0]const u8{ "/bin/sh", "-c", script, "pane-machine", tty, null };
+        const host_command = host ++ command;
+        const argv: [*]const ?[*:0]const u8 = if (internal_os.isFlatpak()) &host_command else &command;
+        var err: ?*glib.Error = null;
+        const process = gio.Subprocess.newv(@ptrCast(argv), .{ .stdout_pipe = true, .stderr_silence = true }, &err) orelse {
+            if (err) |e| {
+                defer e.free();
+                logWarnOnce("unable to check the pane's SSH process: {s}", .{e.f_message.?});
+            }
+            return;
+        };
+        defer process.as(gobject.Object).unref();
+        priv.ssh_query = process;
+        process.communicateAsync(null, null, paneMachineQueried, self.ref());
+    }
+
+    fn paneMachineQueried(
+        object: ?*gobject.Object,
+        result: *gio.AsyncResult,
+        data: ?*anyopaque,
+    ) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(data orelse unreachable));
+        defer self.unref();
+        const priv = self.private();
+        const process: *gio.Subprocess = @ptrCast(object orelse unreachable);
+        const current = priv.ssh_query == process;
+        if (current) priv.ssh_query = null;
+        var stdout: *glib.Bytes = undefined;
+        var err: ?*glib.Error = null;
+        if (process.communicateFinish(result, &stdout, null, &err) == 0) {
+            if (err) |e| {
+                defer e.free();
+                if (!current) return;
+                logWarnOnce("unable to read the pane's SSH process: {s}", .{e.f_message.?});
+            }
+            return;
+        }
+        defer stdout.unref();
+        if (!current) return;
+        const machine = machine: {
+            if (process.getSuccessful() == 0) break :machine null;
+            var len: usize = 0;
+            const bytes = (stdout.getData(&len) orelse break :machine null)[0..len];
+            if (bytes.len == 0 or bytes[bytes.len - 1] != 0) break :machine null;
+            var words = std.mem.splitScalar(u8, bytes[0 .. bytes.len - 1], 0);
+            _ = words.next(); // Executable
+            var args: [256][]const u8 = undefined;
+            var count: usize = 0;
+            while (words.next()) |word| {
+                if (count == args.len) break :machine null;
+                args[count] = word;
+                count += 1;
+            }
+            break :machine ssh_session.sshMachine(args[0..count]);
+        };
+        if (machine) |name| {
+            var buf: [254]u8 = undefined;
+            const name_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{name}, 0) catch unreachable;
+            self.setPaneMachine(name_z);
+        } else {
+            self.setPaneMachine(glib.getHostName());
+        }
+    }
+
+    pub fn clearPaneTitle(self: *Self) void {
+        const priv = self.private();
+        if (priv.pane_label) |old| glib.free(@ptrCast(@constCast(old)));
+        priv.pane_label = null;
+        priv.pane_title.getBuffer().setText("", 0);
+        _ = self.desktopEvent("detached", "");
+    }
+
+    fn paneTitleLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
+        const priv = self.private();
+        const buffer = priv.pane_title.getBuffer();
+        const draft = std.mem.span(buffer.getText());
+        const title = std.mem.trim(u8, draft, &std.ascii.whitespace);
+        if (!std.mem.eql(u8, title, priv.pane_label orelse "")) {
+            if (priv.pane_label) |old| glib.free(@ptrCast(@constCast(old)));
+            priv.pane_label = if (title.len == 0) null else glib.ext.dupeZ(u8, title);
+        }
+        if (draft.len != title.len) buffer.setText(priv.pane_label orelse "", -1);
+    }
+
+    fn paneTitleActivate(_: *gtk.Entry, self: *Self) callconv(.c) void {
+        self.grabFocus();
+    }
+
+    fn paneTitleKeyPressed(
+        _: *gtk.EventControllerKey,
+        keyval: c_uint,
+        _: c_uint,
+        _: gdk.ModifierType,
+        self: *Self,
+    ) callconv(.c) c_int {
+        if (keyval != gdk.KEY_Escape) return 0;
+        const priv = self.private();
+        priv.pane_title.getBuffer().setText(priv.pane_label orelse "", -1);
+        self.grabFocus();
+        return 1;
     }
 
     fn searchStop(_: *SearchOverlay, self: *Self) callconv(.c) void {
@@ -3948,6 +4374,11 @@ pub const Surface = extern struct {
             class.bindTemplateChildPrivate("search_overlay", .{});
             class.bindTemplateChildPrivate("key_state_overlay", .{});
             class.bindTemplateChildPrivate("terminal_page", .{});
+            class.bindTemplateChildPrivate("pane_machine", .{});
+            class.bindTemplateChildPrivate("pane_title", .{});
+            class.bindTemplateCallback("pane_title_leave", &paneTitleLeave);
+            class.bindTemplateCallback("pane_title_activate", &paneTitleActivate);
+            class.bindTemplateCallback("pane_title_key_pressed", &paneTitleKeyPressed);
             class.bindTemplateChildPrivate("drop_target", .{});
             class.bindTemplateChildPrivate("surface_drop_target", .{});
             class.bindTemplateChildPrivate("drag_handle", .{});

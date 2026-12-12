@@ -2,6 +2,30 @@
 
 A file for [guiding coding agents](https://agents.md/).
 
+## Linux engineering requirements
+
+- Build Embodied Terminal as a long-lived native Linux application. Treat
+  responsiveness, resource use and maintainability as feature requirements.
+  Never trade them away to finish a port faster or claim macOS parity.
+- Follow the tracked Ghostty revision's GTK and libadwaita requirements.
+  There is no obligation to support older stacks. Use distribution packages
+  or an isolated runtime. Never replace desktop libraries system-wide to
+  satisfy the app. Justify any higher minimum introduced by our own code.
+- Reuse Ghostty's Zig core, GTK, GLib/GIO and focused native libraries.
+  Keep the production terminal independent of embedded scripting runtimes
+  and web views. Ship the native GTK implementation in both DEB and Flatpak.
+  Test tools and user shell commands are separate.
+- Keep optional work off startup, input and rendering paths. Prefer events
+  over polling. Avoid per-pane polling helpers and blocking the GTK thread.
+  Bound concurrency, memory, queues and temporary storage. Cancel stale
+  work and release resources when panes and previews close.
+- For each Linux feature, check its cost when unused and under load.
+  Compare release builds against the same Ghostty baseline on the same
+  machine. Record relevant startup, input latency, idle CPU and wakeups,
+  process count, memory, frame time or throughput results. Test real
+  interactions and multiple panes. Explain regressions and any unmeasured
+  costs before calling a change complete.
+
 ## Commands
 
 - **Build:** `zig build`

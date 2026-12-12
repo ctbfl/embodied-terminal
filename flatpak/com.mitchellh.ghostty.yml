@@ -1,8 +1,8 @@
-app-id: com.mitchellh.ghostty
+app-id: dev.embodied.terminal
 runtime: org.gnome.Platform
 runtime-version: "50"
 sdk: org.gnome.Sdk
-default-branch: tip
+default-branch: stable
 command: ghostty
 finish-args:
   # 3D rendering
@@ -11,14 +11,19 @@ finish-args:
   - --device=all
   # Windowing
   - --share=ipc
+  # Fetch HTTP(S) resources referenced by Markdown previews.
+  - --share=network
   - --socket=fallback-x11
   - --socket=wayland
+  - --socket=pulseaudio
   # Allow user to specify additional config files in home by default
   - --filesystem=home:ro
   # So we can escape the sandbox
   - --talk-name=org.freedesktop.Flatpak
 cleanup:
   - /include
+  - /lib/cmake
+  - /lib/libghostty-vt.so.*
   - /lib/girepository-1.0
   - /lib/pkgconfig
   - /share/gir-1.0
@@ -26,7 +31,8 @@ cleanup:
   - /share/vala
   - "*.la"
   - "*.a"
-  - "*.so"
+  # Preserve loadable modules in lib/papers and libexec.
+  - /lib/lib*.so
 
 modules:
   - dependencies.yml
@@ -40,8 +46,9 @@ modules:
         -Doptimize=ReleaseFast
         -Dcpu=baseline
         -Dflatpak=true
+        -Dversion-string=0.1.1-dev.linux
         -Dinstalled-exe-path=/app/bin/ghostty
-        -Dstrip=false
+        -Dstrip=true
         -fno-sys=oniguruma
         --prefix /app
         --search-prefix /app
@@ -53,6 +60,8 @@ modules:
           - flatpak/.flatpak-builder
           - flatpak/builddir
           - flatpak/repo
+          - output
+          - .zig-cache
           - zig-cache
           - zig-out
 

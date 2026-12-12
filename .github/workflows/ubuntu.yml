@@ -1,0 +1,111 @@
+name: Ubuntu build and test
+
+on:
+  push:
+    paths-ignore: ["README*.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["README*.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the GNOME SDK and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream-compose desktop-file-utils \
+            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 python3-gi \
+            openssh-server tmux build-essential libglib2.0-dev pkg-config xvfb xauth xdotool x11-utils imagemagick
+          sudo install -d -m 755 /run/sshd
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.gnome.Sdk//50 org.gnome.Platform//50
+          out="$PWD/output/$(date +%y%m%d-%H%M%S)-ubuntu"
+          mkdir -p "$out"
+          echo "TMPDIR=$out" >> "$GITHUB_ENV"
+      - name: Build the release and test the Zig core
+        run: |
+          manifest=flatpak/com.mitchellh.ghostty.yml
+          flatpak-builder --user --state-dir="$TMPDIR/state" --stop-at=ghostty "$TMPDIR/sdk" "$manifest"
+          flatpak-builder --user --state-dir="$TMPDIR/state" --keep-build-dirs --repo="$TMPDIR/repo" \
+            "$TMPDIR/app" "$manifest"
+          test ! -e "$TMPDIR/app/files/zig"
+          test ! -e "$TMPDIR/app/files/bin/pandoc"
+          src=$(realpath "$TMPDIR/state/build/ghostty")
+          xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
+            --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --env="TMPDIR=$TMPDIR" \
+            --filesystem="$TMPDIR" --build-dir="$src" "$TMPDIR/sdk" bash test/ubuntu/native.sh
+          test -x "$TMPDIR/app/files/libexec/embodied-decoder"
+          test -s "$TMPDIR/app/files/libexec/libembodied-pdf.so"
+          test -s "$TMPDIR/app/files/lib/papers/6/backends/libpdfdocument.so"
+          cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf "$TMPDIR/app/files/share/ghostty/fonts/NotoSansSC.ttf"
+          test -s "$TMPDIR/app/files/share/ghostty/fonts/OFL.txt"
+          test -z "$(find "$TMPDIR/app/files" -name '*.py' -print -quit)"
+          if readelf -d "$TMPDIR/app/files/bin/ghostty" | grep -i libpython; then exit 1; fi
+          xvfb-run -a dbus-run-session -- flatpak build --share=ipc --socket=x11 \
+            --env=GDK_BACKEND=x11 --env=GTK_A11Y=none --talk-name=org.freedesktop.Flatpak \
+            --filesystem="$TMPDIR" --build-dir="$src" --env="TMPDIR=$TMPDIR" \
+            --env="ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig" "$TMPDIR/sdk" /app/zig/zig build test \
+            --cache-dir "$TMPDIR/tests" -Dflatpak=true -Demit-docs=false -Dversion-string=0.1.1-dev.linux \
+            -Dinstalled-exe-path=/app/bin/ghostty -fno-sys=oniguruma --system "$src/vendor/p"
+      - name: Verify metadata and install the release bundle
+        run: |
+          desktop-file-validate "$TMPDIR/app/files/share/applications/dev.embodied.terminal.desktop"
+          appstreamcli validate --no-net "$TMPDIR/app/files/share/metainfo/dev.embodied.terminal.metainfo.xml"
+          flatpak build-bundle "$TMPDIR/repo" "$TMPDIR/terminal.flatpak" dev.embodied.terminal stable
+          flatpak install --user --noninteractive --bundle "$TMPDIR/terminal.flatpak"
+      - name: Exercise file previews, SSH transfers and desktop controls
+        run: |
+          /usr/bin/python3 -B test/ubuntu/preview.py
+          /usr/bin/python3 -B test/ubuntu/ssh.py "$TMPDIR/app/files/share/ghostty/host/ghostty" "$TMPDIR"
+          GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
+            dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py dev.embodied.terminal//stable "$TMPDIR"
+
+  deb:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and install the Ubuntu package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake meson ninja-build gettext patchelf flex bison \
+            libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev libgtksourceview-5-dev \
+            libxml2-dev libxml2-utils libbz2-dev python3-gi gir1.2-adw-1 \
+            libjson-glib-dev libsoup-3.0-dev libglycin-gtk4-2-dev libgstreamer-plugins-base1.0-dev \
+            libpoppler-glib-dev libturbojpeg0-dev libexempi-dev appstream patch \
+            dbus-x11 at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-4.0 openssh-server tmux \
+            xvfb xauth xdotool x11-utils imagemagick desktop-file-utils libgl1-mesa-dri
+          sudo install -d -m 755 /run/sshd
+          out="$PWD/output/$(date +%y%m%d-%H%M%S)-deb-tests"
+          mkdir -p "$out"
+          echo "TMPDIR=$out" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$out/zig.tar.xz"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $out/zig.tar.xz" | sha256sum -c -
+          tar -xf "$out/zig.tar.xz" -C "$out"
+          PATH="$out/zig-x86_64-linux-0.17.1:$PATH" dist/linux/build-deb.sh
+          sudo apt-get install -y ./output/*-deb/embodied-terminal_*.deb
+          desktop-file-validate /usr/share/applications/dev.embodied.terminal.desktop
+      - name: Exercise the installed terminal without Flatpak
+        run: |
+          native=$(realpath output/*-deb/native)
+          export PKG_CONFIG_PATH="$native/lib/pkgconfig"
+          xvfb-run -a env GTK_A11Y=none LD_LIBRARY_PATH=/usr/lib/embodied-terminal/lib bash test/ubuntu/native.sh
+          test -x /usr/lib/embodied-terminal/libexec/embodied-decoder
+          test -s /usr/lib/embodied-terminal/libexec/libembodied-pdf.so
+          cmp src/apprt/gtk/embodied/fonts/NotoSansSC.ttf /usr/lib/embodied-terminal/share/ghostty/fonts/NotoSansSC.ttf
+          test -s /usr/lib/embodied-terminal/share/ghostty/fonts/OFL.txt
+          test -z "$(find /usr/lib/embodied-terminal -name '*.py' -print -quit)"
+          if ldd /usr/bin/embodied-terminal | grep -i libpython; then exit 1; fi
+          export GHOSTTY_RESOURCES_DIR=/stale/ghostty/share/ghostty
+          /usr/bin/python3 -B test/ubuntu/preview.py
+          /usr/bin/python3 -B test/ubuntu/ssh.py /usr/bin/embodied-terminal "$TMPDIR"
+          GDK_BACKEND=x11 LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1700x1050x24" \
+            dbus-run-session -- /usr/bin/python3 -Bu test/ubuntu/desktop.py /usr/bin/embodied-terminal "$TMPDIR"

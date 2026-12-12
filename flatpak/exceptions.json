@@ -1,3 +1,3 @@
 {
-  "com.mitchellh.ghostty": ["finish-args-flatpak-spawn-access"]
+  "dev.embodied.terminal": ["finish-args-flatpak-spawn-access"]
 }

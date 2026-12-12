@@ -32,6 +32,22 @@ pub const ShellIntegration = struct {
     command: config.Command,
 };
 
+/// An installed Flatpak cannot access its host deployment directory.
+/// Validate the bundled files through the app mount, but give the shell
+/// the corresponding paths in the host namespace.
+fn integrationPaths(
+    arena: Allocator,
+    host_dir: []const u8,
+    suffix: []const u8,
+) !struct { app: []const u8, host: []const u8 } {
+    const app_dir = global.resourcesDir().app() orelse host_dir;
+    const host = try std.fs.path.join(arena, &.{ host_dir, suffix });
+    return .{
+        .host = host,
+        .app = if (std.mem.eql(u8, host_dir, app_dir)) host else try std.fs.path.join(arena, &.{ app_dir, suffix }),
+    };
+}
+
 /// Set up the command execution environment for automatic
 /// integrated shell integration and return a ShellIntegration
 /// struct describing the integration.  If integration fails
@@ -368,17 +384,12 @@ fn setupBash(
     }
 
     // Set our new ENV to point to our integration script.
-    var script_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const script_path = try std.mem.print(
-        &script_path_buf,
-        "{s}/shell-integration/bash/ghostty.bash",
-        .{resource_dir},
-    );
-    if (std.Io.Dir.openFileAbsolute(global.io(), script_path, .{})) |file| {
+    const script = try integrationPaths(alloc, resource_dir, "shell-integration/bash/ghostty.bash");
+    if (std.Io.Dir.openFileAbsolute(global.io(), script.app, .{})) |file| {
         file.close(global.io());
-        try env.put("ENV", script_path);
+        try env.put("ENV", script.host);
     } else |err| {
-        log.warn("unable to open {s}: {}", .{ script_path, err });
+        log.warn("unable to open {s}: {}", .{ script.app, err });
         _ = env.swapRemove("GHOSTTY_BASH_ENV");
         return null;
     }
@@ -628,20 +639,13 @@ fn setupXdgDataDirs(
     resource_dir: []const u8,
     env: *EnvMap,
 ) !bool {
-    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-
-    // Get our path to the shell integration directory.
-    const integ_path = try std.mem.print(
-        &path_buf,
-        "{s}/shell-integration",
-        .{resource_dir},
-    );
+    const paths = try integrationPaths(alloc, resource_dir, "shell-integration");
     var integ_dir = std.Io.Dir.openDirAbsolute(
         global.io(),
-        integ_path,
+        paths.app,
         .{},
     ) catch |err| {
-        log.warn("unable to open {s}: {}", .{ integ_path, err });
+        log.warn("unable to open {s}: {}", .{ paths.app, err });
         return false;
     };
     integ_dir.close(global.io());
@@ -649,7 +653,7 @@ fn setupXdgDataDirs(
     // Set an env var so we can remove this from XDG_DATA_DIRS later.
     // This happens in the shell integration config itself. We do this
     // so that our modifications don't interfere with other commands.
-    try env.put("GHOSTTY_SHELL_INTEGRATION_XDG_DIR", integ_path);
+    try env.put("GHOSTTY_SHELL_INTEGRATION_XDG_DIR", paths.host);
 
     // We attempt to avoid allocating by using the stack up to 4K.
     // Max stack size is considerably larger on mac
@@ -670,7 +674,7 @@ fn setupXdgDataDirs(
         try prependEnv(
             stack_alloc,
             env.get(xdg_data_dirs_key) orelse "/usr/local/share:/usr/share",
-            integ_path,
+            paths.host,
         ),
     );
 
@@ -930,22 +934,17 @@ fn setupZsh(
     }
 
     // Set our new ZDOTDIR to point to our shell resource directory.
-    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const integ_path = try std.mem.print(
-        &path_buf,
-        "{s}/shell-integration/zsh",
-        .{resource_dir},
-    );
+    const paths = try integrationPaths(alloc, resource_dir, "shell-integration/zsh");
     var integ_dir = std.Io.Dir.openDirAbsolute(
         global.io(),
-        integ_path,
+        paths.app,
         .{},
     ) catch |err| {
-        log.warn("unable to open {s}: {}", .{ integ_path, err });
+        log.warn("unable to open {s}: {}", .{ paths.app, err });
         return null;
     };
     integ_dir.close(global.io());
-    try env.put("ZDOTDIR", integ_path);
+    try env.put("ZDOTDIR", paths.host);
 
     return try command.clone(alloc);
 }

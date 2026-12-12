@@ -710,6 +710,21 @@ fn addGtk(
     const target = step.root_module.resolved_target.?;
     const optimize = step.root_module.optimize.?;
 
+    if (target.result.os.tag == .linux) {
+        for ([_][]const u8{ "md4c", "lasem-0.6", "gtksourceview-5", "libadwaita-1", "gio-unix-2.0", "json-glib-1.0", "libsoup-3.0", "glycin-gtk4-2", "gstreamer-app-1.0", "gmodule-no-export-2.0" }) |lib| {
+            step.root_module.linkSystemLibrary(lib, dynamic_link_opts);
+        }
+        step.root_module.addCSourceFiles(.{
+            .root = b.path("src/apprt/gtk"),
+            .flags = if (self.config.x11) &.{"-DEMBODIED_X11"} else &.{},
+            .files = &.{
+                "embodied.c",         "document.c",         "embodied/automation.c", "embodied/image.c",
+                "embodied/media.c",   "embodied/preview.c", "embodied/rules.c",      "embodied/ssh.c",
+                "embodied/updates.c", "embodied/upload.c",
+            },
+        });
+    }
+
     const gobject = b.lazyDependency("gobject", .{
         .target = target,
         .optimize = optimize,
@@ -752,6 +767,7 @@ fn addGtk(
             .source = .{ .includes = .{ .files = &.{
                 .{ .path = "X11/Xlib.h" },
                 .{ .path = "X11/Xatom.h" },
+                .{ .path = "X11/Xutil.h" },
                 .{ .path = "X11/XKBlib.h" },
             } } },
             .target = target,

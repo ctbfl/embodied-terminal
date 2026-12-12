@@ -358,7 +358,7 @@ pub const Window = extern struct {
 
         // Set our window icon. We can't set this in the blueprint file
         // because its dependent on the build config.
-        self.as(gtk.Window).setIconName(build_config.bundle_id);
+        self.as(gtk.Window).setIconName(@import("../build/info.zig").application_id);
 
         // Initialize our actions
         self.initActionMap();
@@ -493,7 +493,13 @@ pub const Window = extern struct {
             .end => tab_view.getNPages(),
         };
 
-        // Add the page and select it
+        const page = self.insertTab(tab, position);
+        if (context == .tab) Application.default().history().pages(self, page, true);
+        return page;
+    }
+
+    pub fn insertTab(self: *Self, tab: *Tab, position: c_int) *adw.TabPage {
+        const tab_view = self.getTabView();
         const page = tab_view.insert(tab.as(gtk.Widget), position);
         tab_view.setSelectedPage(page);
 
@@ -645,7 +651,7 @@ pub const Window = extern struct {
     /// Toggle the visible property.
     pub fn toggleVisibility(self: *Self) void {
         const widget = self.as(gtk.Widget);
-        widget.setVisible(@intFromBool(widget.isVisible() == 0));
+        if (widget.isVisible() == 0) self.as(gtk.Window).present() else widget.setVisible(0);
     }
 
     /// Updates various appearance properties. This should always be safe
@@ -1243,6 +1249,7 @@ pub const Window = extern struct {
         size: *gdk.ToplevelSize,
         self: *Self,
     ) callconv(.c) void {
+        if (self.getActiveSurface()) |surface| surface.queueResizeIncrements();
         // The compositor/quick terminal own the size in these states.
         if (self.isMaximized() or
             self.isFullscreen() or
@@ -1402,7 +1409,7 @@ pub const Window = extern struct {
     ) callconv(.c) ?[*:0]const u8 {
         if (title_override_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
         if (title_) |v| return glib.ext.dupeZ(u8, std.mem.span(v));
-        return glib.ext.dupeZ(u8, "Ghostty");
+        return glib.ext.dupeZ(u8, "Embodied Terminal");
     }
 
     fn closureSubtitle(
@@ -1619,6 +1626,9 @@ pub const Window = extern struct {
             return @intFromBool(true);
         }
 
+        Application.default().saveLayout();
+        Application.default().history().pages(self, null, false);
+        self.clearLabels(null);
         self.as(gtk.Window).destroy();
         return @intFromBool(false);
     }
@@ -1627,6 +1637,9 @@ pub const Window = extern struct {
         _: *CloseConfirmationDialog,
         self: *Self,
     ) callconv(.c) void {
+        Application.default().saveLayout();
+        Application.default().history().pages(self, null, false);
+        self.clearLabels(null);
         self.as(gtk.Window).destroy();
     }
 
@@ -1641,6 +1654,8 @@ pub const Window = extern struct {
             log.warn("close confirmation called for non-existent page", .{});
             return;
         };
+        const window = ext.getAncestor(Self, tab_view.as(gtk.Widget)) orelse return;
+        window.rememberPage(page);
         tab_view.closePageFinish(page, @intFromBool(true));
     }
 
@@ -1658,6 +1673,31 @@ pub const Window = extern struct {
         tab_view.closePageFinish(page, @intFromBool(false));
     }
 
+    fn clearLabels(self: *Self, page: ?*adw.TabPage) void {
+        const view = self.getTabView();
+        for (0..@intCast(view.getNPages())) |i| {
+            const item = view.getNthPage(@intCast(i));
+            if (page != null and item != page) continue;
+            const tab = gobject.ext.cast(Tab, item.getChild()) orelse continue;
+            const tree = tab.getSurfaceTree() orelse continue;
+            var it = tree.iterator();
+            while (it.next()) |entry| entry.view.clearPaneTitle();
+        }
+    }
+
+    fn rememberPage(self: *Self, page: *adw.TabPage) void {
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
+        const tree = tab.getSurfaceTree() orelse return;
+        if (tree.nodes.len == 1) {
+            if (tree.nodes[0].leaf.core()) |core| {
+                if (core.child_exited) return;
+            }
+        }
+        if (self.getTabView().getNPages() == 1) Application.default().saveLayout();
+        self.clearLabels(page);
+        Application.default().history().pages(self, page, false);
+    }
+
     fn tabViewClosePage(
         _: *adw.TabView,
         page: *adw.TabPage,
@@ -1671,6 +1711,7 @@ pub const Window = extern struct {
         // If the tab says it doesn't need confirmation then we go ahead
         // and close immediately.
         if (!tab.getNeedsConfirmQuit()) {
+            self.rememberPage(page);
             priv.tab_view.closePageFinish(page, @intFromBool(true));
             return @intFromBool(true);
         }
@@ -1982,12 +2023,12 @@ pub const Window = extern struct {
         priv.surface_init = true;
 
         // Setup our default and minimum size.
-        if (surface.getDefaultSize()) |size| {
+        if (!priv.quick_terminal) if (surface.getDefaultSize()) |size| {
             self.as(gtk.Window).setDefaultSize(
                 @intCast(size.width),
                 @intCast(size.height),
             );
-        }
+        };
         if (surface.getMinSize()) |size| {
             self.as(gtk.Widget).setSizeRequest(
                 @intCast(size.width),
@@ -2011,27 +2052,44 @@ pub const Window = extern struct {
         }
     }
 
+    pub fn floatWindow(self: *Self, mode: apprt.action.FloatWindow) bool {
+        switch (self.private().winproto) {
+            .x11 => |*x11| if (@hasDecl(@TypeOf(x11.*), "floatWindow")) return x11.floatWindow(mode),
+            else => {},
+        }
+        // Wayland compositors own stacking policy.
+        return false;
+    }
+
     fn actionAbout(
         _: *gio.SimpleAction,
         _: ?*glib.Variant,
         self: *Self,
     ) callconv(.c) void {
-        const name = "Ghostty";
-        const icon = "com.mitchellh.ghostty";
-        const website = "https://ghostty.org";
+        const name = "Embodied Terminal";
+        const icon = @import("../build/info.zig").application_id;
+        const website = "https://github.com/ctbfl/embodied-terminal";
 
         adw.showAboutDialog(
             self.as(gtk.Widget),
             "application-name",
             name,
             "developer-name",
-            i18n._("Ghostty Developers"),
+            "Embodied Terminal contributors and Ghostty developers",
+            "comments",
+            i18n._("A terminal for local and SSH work, built on Ghostty."),
+            "copyright",
+            "© Embodied Terminal and Ghostty contributors",
             "application-icon",
             icon,
             "version",
             build_config.version_string.ptr,
-            "issue-url",
-            "https://github.com/ghostty-org/ghostty/issues",
+            "support-url",
+            "https://ghostty.org/docs",
+            "release-notes-version",
+            build_config.version_string.ptr,
+            "release-notes",
+            "<p>Linux desktop build with SSH transfers and file previews.</p>",
             "website",
             website,
             @as(?*anyopaque, null),

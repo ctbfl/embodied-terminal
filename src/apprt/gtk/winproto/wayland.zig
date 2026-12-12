@@ -91,16 +91,14 @@ pub const App = struct {
 
     pub fn supportsQuickTerminal(self: App) bool {
         _ = self;
-        if (!layer_shell.isSupported()) {
-            log.warn("your compositor does not support the wlr-layer-shell protocol; disabling quick terminal", .{});
-            return false;
-        }
-
         return true;
     }
 
     pub fn initQuickTerminal(self: *App, apprt_window: *ApprtWindow) !void {
         const window = apprt_window.as(gtk.Window);
+        // GNOME permits a regular auto-hiding window, with positioning
+        // controlled by the compositor. Keep layer-shell on supporting WMs.
+        if (!layer_shell.isSupported()) return;
         layer_shell.initForWindow(window);
 
         // Set target monitor based on config (null lets compositor decide)
@@ -234,7 +232,7 @@ pub const Window = struct {
             log.err("failed to sync decoration={}", .{err});
         };
 
-        if (self.apprt_window.isQuickTerminal()) {
+        if (self.apprt_window.isQuickTerminal() and layer_shell.isSupported()) {
             self.syncQuickTerminal() catch |err| {
                 log.warn("failed to sync quick terminal appearance={}", .{err});
             };

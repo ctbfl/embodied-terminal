@@ -1,4 +1,4 @@
-//! Per-pane SSH registration and connection reuse for the macOS app.
+//! Per-pane SSH registration and connection reuse for desktop terminals.
 const std = @import("std");
 const builtin = @import("builtin");
 const global = @import("../global.zig");
@@ -27,7 +27,7 @@ pub const Session = struct {
 };
 
 pub fn isEnabled() bool {
-    if (comptime builtin.os.tag != .macos) return false;
+    if (comptime builtin.os.tag != .macos and builtin.os.tag != .linux) return false;
     return global.environ().getPosix("GHOSTTY_SSH_SESSION_DIR") != null;
 }
 
@@ -59,7 +59,7 @@ pub fn registerReconnect(alloc: Allocator, destination: []const u8) !Session {
 }
 
 /// Keep the host as typed, before OpenSSH expands it through ~/.ssh/config.
-fn sshMachine(args: []const []const u8) ?[]const u8 {
+pub fn sshMachine(args: []const []const u8) ?[]const u8 {
     var index: usize = 0;
     while (index < args.len) : (index += 1) {
         const arg = args[index];
@@ -230,7 +230,15 @@ fn prepareManagedSession(
     const bootstrap = try alloc.print(
         \\exec /bin/sh -c 'printf "\033]7;ghostty-ssh-cwd://%s@%s\007" "$1" "$$"; exec "${{SHELL:-/bin/sh}}" -l' embodied {s}
     , .{id});
-    const command = if (route.relay) |inner| try relayCommand(alloc, socket_dir, bootstrap, inner) else bootstrap;
+    // The gateway can share a filesystem with this machine (including
+    // a loopback jump). Keep the two Linux control sockets distinct.
+    const command = if (route.relay) |inner| relay: {
+        const inner_dir = if (builtin.os.tag == .linux)
+            try alloc.print("{s}-relay", .{socket_dir})
+        else
+            socket_dir;
+        break :relay try relayCommand(alloc, inner_dir, bootstrap, inner);
+    } else bootstrap;
     const argv = try std.mem.concat(alloc, []const u8, &.{
         &.{ssh},
         env_opts,
@@ -317,7 +325,7 @@ fn registerDestination(
     id: []const u8,
     managed: ?ManagedSession,
 ) ?[]const u8 {
-    if (comptime builtin.os.tag != .macos) return null;
+    if (comptime builtin.os.tag != .macos and builtin.os.tag != .linux) return null;
     const directory = global.environ().getPosix("GHOSTTY_SSH_SESSION_DIR") orelse return null;
     if (!std.fs.path.isAbsolute(directory)) return null;
     std.Io.Dir.cwd().createDir(global.io(), directory, .fromMode(0o700)) catch |err| switch (err) {
@@ -325,10 +333,19 @@ fn registerDestination(
         else => return null,
     };
     const path = alloc.print("{s}/{d}", .{ directory, std.c.getpid() }) catch return null;
+    // A background wrapper may become foreground later. Keep its transfer
+    // registration, but do not let it replace the current pane's badge.
+    const badge = if (builtin.os.tag == .linux) badge: {
+        const linux = std.os.linux;
+        var fg: linux.pid_t = undefined;
+        if (linux.tcgetpgrp(0, &fg) != 0 or fg <= 0 or
+            linux.getpgid(0) != @as(usize, @intCast(fg))) break :badge "";
+        break :badge host;
+    } else host;
     const data = if (managed) |m|
-        alloc.print("{s}\n{s}\n{s}\n{s}", .{ host, preview_destination orelse "", id, m.relay_target orelse "" }) catch return null
+        alloc.print("{s}\n{s}\n{s}\n{s}", .{ badge, preview_destination orelse "", id, m.relay_target orelse "" }) catch return null
     else
-        alloc.print("{s}\n{s}\n{s}", .{ host, preview_destination orelse "", id }) catch return null;
+        alloc.print("{s}\n{s}\n{s}", .{ badge, preview_destination orelse "", id }) catch return null;
     std.Io.Dir.cwd().writeFile(global.io(), .{ .sub_path = path, .data = data }) catch return null;
     return path;
 }

@@ -1,0 +1,26 @@
+Backport GNOME/papers@8a292c78d3bcf36ed542151f298478595c77a8a1 (Peter Eisenmann).
+Also release the annotation model and reader contexts held by Papers 50.3.
+Recheck the document lifetime test when updating Papers.
+--- papers-50.3/libview/factory/pps-form-widget-factory.c
++++ fixed/libview/factory/pps-form-widget-factory.c
+@@ -53,0 +54,3 @@
++	if (priv->page_cache != NULL)
++		g_signal_handlers_disconnect_by_data (priv->page_cache, factory);
++
+@@ -55,0 +59,3 @@
++	g_clear_object (&priv->pixbuf_cache);
++	gtk_style_context_remove_provider_for_display (gdk_display_get_default (),
++	                                               GTK_STYLE_PROVIDER (priv->provider));
+@@ -105,3 +110,0 @@
+-
+-	if (priv->model != NULL)
+-		g_signal_handlers_disconnect_by_data (priv->model, factory);
+--- papers-50.3/libview/context/pps-document-model.c
++++ fixed/libview/context/pps-document-model.c
+@@ -87,0 +88 @@
++	g_clear_object (&model->annotation_model);
+--- papers-50.3/libview/pps-view.c
++++ fixed/libview/pps-view.c
+@@ -5510,0 +5511,2 @@
++	g_clear_object (&priv->annots_context);
++	g_clear_object (&priv->search_context);
