@@ -11,7 +11,7 @@ stage="$out/stage"
 pkg="$out/package"
 private="$pkg/usr/lib/embodied-terminal"
 arch=$(dpkg --print-architecture)
-version=0.1.1~dev.linux3
+version=0.1.1~dev.linux4
 pkg-config --print-errors --atleast-version=4.18 gtk4
 pkg-config --print-errors --atleast-version=1.7 libadwaita-1
 

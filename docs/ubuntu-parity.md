@@ -13,7 +13,7 @@ The tracked Ghostty revision requires GTK 4.18 and libadwaita 1.7. Ubuntu 24.04 
 
 ### Native Ubuntu 26.04 package
 
-Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux3_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
+Install a downloaded build with `sudo apt install ./embodied-terminal_0.1.1~dev.linux4_amd64.deb`. APT resolves runtime dependencies. The executable and shell resources live in a private application directory so an existing Ghostty installation can keep its own files.
 
 For a build from source, put Zig 0.17.1 on PATH and run from the repository root.
 
@@ -155,7 +155,7 @@ A standalone Glycin probe traced one 970 ms frame request to a 950 ms `F_ADD_SEA
 
 ## Use the desktop app
 
-- Select a path in the terminal and press Ctrl+Shift+C. A compact preview opens in the pane. Click the card to expand it or click a supported OSC 8 file link directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
+- Select a path in the terminal and press Ctrl+Shift+C. The preview floats beside the pointer, keeping keyboard focus in the terminal. Drag the filename to move the preview beyond the terminal. Click the content or the expand button to open a larger window. Shrink it to return to the previous position. Supported OSC 8 file links open a preview directly. Right-click a pane and choose **Preview Settings…** to disable automatic previews or change renderers.
 - Click **Add title** next to the machine name. Press Return to save or Escape to discard the edit. Pane labels last until the pane closes.
 - Use `ssh your-alias` from the integrated host shell. Drop files on that pane or choose **Upload Files…**. Check the host and destination, use Tab to complete directory names and confirm the upload. Alt-drop pastes paths. To supply the shell directory when procfs is unavailable, choose **Copy SSH Directory Tracking Command** for the remote shell and run it in that session.
 - Direct SSH, ProxyJump and a literal SSH RemoteCommand on a gateway require SFTP on the destination. For manually nested or scripted SSH, connect directly in a new pane. A missing or stale control socket prevents transfer.
